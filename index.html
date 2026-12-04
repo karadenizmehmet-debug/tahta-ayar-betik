@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="Mehmet Karadeniz, 2026-2027">
+<title>Tahta Ayar</title>
+<style>
+  :root { --zemin: #f6f7f9; --kart: #fff; --yazi: #1d2330; --soluk: #667085; --vurgu: #2563eb; --cizgi: #e3e6ea; }
+  html.gece { --zemin: #12151b; --kart: #1b2029; --yazi: #e7eaf0; --soluk: #98a2b3; --vurgu: #60a5fa; --cizgi: #2a313c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: var(--zemin); color: var(--yazi); }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--cizgi); background: var(--kart); }
+  header h1 { font-size: 18px; margin: 0; }
+  header .surum { color: var(--soluk); font-size: 13px; }
+  header .bosluk { flex: 1; }
+  button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--cizgi); background: var(--kart); color: var(--yazi); cursor: pointer; }
+  main { max-width: 640px; margin: 24px auto; padding: 0 16px; }
+  .kart { background: var(--kart); border: 1px solid var(--cizgi); border-radius: 12px; padding: 20px; }
+  .indir { display: inline-block; margin: 8px 0 4px; padding: 10px 18px; border-radius: 10px; background: var(--vurgu); color: #fff; text-decoration: none; font-weight: 600; }
+  code { background: var(--zemin); padding: 2px 6px; border-radius: 6px; }
+  .not { color: var(--soluk); font-size: 14px; }
+  footer { text-align: center; color: var(--soluk); font-size: 13px; margin: 24px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tahta Ayar</h1>
+  <span class="surum" id="surum">sürüm …</span>
+  <span class="bosluk"></span>
+  <button id="tema" type="button">🌙 Gece</button>
+  <button id="paylas" type="button">📤 Paylaş</button>
+</header>
+<main>
+  <div class="kart">
+    <p>Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı.</p>
+    <a class="indir" href="indir/tahta-kurulum.sh" download>Betiği indir</a>
+    <p class="not" id="aciklama"></p>
+    <p>İndirdikten sonra tahtada <code>bash tahta-kurulum.sh</code> ile aç. İlk işlemde yönetici parolası bir kez sorulur.</p>
+  </div>
+</main>
+<footer>© 2026-2027 Mehmet Karadeniz</footer>
+<script>
+  const kok = document.documentElement;
+  const temaBtn = document.getElementById("tema");
+  function temaUygula(gece) {
+    kok.classList.toggle("gece", gece);
+    temaBtn.textContent = gece ? "☀️ Gündüz" : "🌙 Gece";
+  }
+  let gece = false;
+  try { gece = localStorage.getItem("tema") === "gece"; } catch (e) {}
+  temaUygula(gece);
+  temaBtn.addEventListener("click", () => {
+    gece = !gece;
+    temaUygula(gece);
+    try { localStorage.setItem("tema", gece ? "gece" : "gunduz"); } catch (e) {}
+  });
+
+  document.getElementById("paylas").addEventListener("click", async () => {
+    const veri = { title: "Tahta Ayar", url: location.href };
+    if (navigator.share) {
+      try { await navigator.share(veri); } catch (e) {}
+    } else {
+      try { await navigator.clipboard.writeText(location.href); alert("Bağlantı kopyalandı."); } catch (e) { prompt("Bağlantı:", location.href); }
+    }
+  });
+
+  fetch("surum.json", { cache: "no-store" })
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(d => {
+      document.getElementById("surum").textContent = "sürüm " + d.surum;
+      document.getElementById("aciklama").textContent = (d.not ? d.not + " · " : "") + d.tarih;
+    })
+    .catch(() => { document.getElementById("surum").textContent = "henüz yayınlanmadı"; });
+</script>
+</body>
+</html>

@@ -1,0 +1,2161 @@
+#!/bin/bash
+# Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
+# © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
+SURUM="2.0"
+# Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
+#
+# Kullanım:
+#   bash tahta-kurulum.sh                         -> arayüz açılır (ekran varsa)
+#   bash tahta-kurulum.sh --kur                   -> arayüzsüz kur (ogretmen, Google ana sayfa)
+#   bash tahta-kurulum.sh --kur ogretmen https://...  -> farklı kullanıcı / ana sayfa
+#   bash tahta-kurulum.sh --kur --guncellemesiz   -> sistem güncellemesini atla
+#   bash tahta-kurulum.sh --kur --adimlar=chrome,firefox,saat  -> yalnızca seçilen adımlar
+#        (adımlar: guncelle chrome firefox varsayilan giris klasor temizlik saat kayit)
+#   bash tahta-kurulum.sh --kur --tahta-adi=tahta-6a  -> tahta adını değiştir
+#   bash tahta-kurulum.sh --sifirla               -> sadece bu betiğin ayarlarını geri al
+#   bash tahta-kurulum.sh --fabrika               -> bu betiğin ayarları + masaüstü/görev
+#                                                    çubuğu ayarları ilk haline (yeniden başlatınca)
+#   bash tahta-kurulum.sh --guncelle              -> yeni sürüm varsa indir, imzasını denetle, kur
+#   bash tahta-kurulum.sh --geri-al               -> kurulu aracı önceki sürüme döndür
+#   bash tahta-kurulum.sh --kanal=deneme|kararli  -> güncelleme kanalını seç
+#   bash tahta-kurulum.sh --saglik                -> betik sağlam mı (sürümü yazar)
+#
+# Kendini güncelleme:
+#   "oto" adımı aracı /usr/local/bin/tahta-ayar olarak kurar ve günlük denetimi açar.
+#   Yeni sürüm yalnızca imzası bu betikteki açık anahtarla doğrulanırsa kurulur.
+#   Yayıncının seçtiği ayar grupları tahta açılırken, giriş ekranından önce uygulanır.
+#
+# Kurulumda yapılanlar (tüm kullanıcılar için):
+#   - Önce sistem güncellemesi (ETAP kurulum belgesinin önerdiği ilk adım, isteğe bağlı)
+#   - Chrome/Chromium: uBlock Origin Lite, ana sayfa düğmesi + adresi, yer imi çubuğu (MEB)
+#   - Firefox: uBlock Origin, ana sayfa, yer imi çubuğu (MEB)
+#   - ogretmen kullanıcısına otomatik giriş
+#   - ogretmen masaüstüne "Öğretmen Dosyaları" klasörü ve branş klasörleri
+#   - Varsayılan tarayıcı Chrome
+#   - Bakım: disk temizliği, saat eşitleme, kayıt dosyası (/var/log/tahta-kurulum.log), tahta adı
+
+set -u
+
+# ---------- Güncelleme ----------
+# Önce GitHub Pages, erişilemezse raw.githubusercontent denenir.
+GUNCELLEME_ADRESLERI="https://karadenizmehmet-debug.github.io/tahta-ayar-betik https://raw.githubusercontent.com/karadenizmehmet-debug/tahta-ayar-betik/main"
+KURULU_YOL="/usr/local/bin/tahta-ayar"
+AYAR_DIZIN="/etc/tahta-ayar"
+# Güncellemelerin imzasını doğrulayan açık anahtar. yayinla.sh doldurur.
+# >>> ACIK_ANAHTAR >>>
+ACIK_ANAHTAR=''
+# <<< ACIK_ANAHTAR <<<
+
+# ---------- Yönetici parolası ----------
+# Repodaki sürümde boştur. Arayüz ilk kullanımda bir kez sorup buraya yazar.
+# base64 yalnızca göz ucuyla okunmasını engeller, şifreleme değildir.
+# >>> PAROLA >>>
+ETAP_PAROLA_KAYIT=''
+# <<< PAROLA <<<
+ETAP_PAROLA="$(printf '%s' "$ETAP_PAROLA_KAYIT" | base64 -d 2>/dev/null || true)"
+# Yönetici hesabının adı (ogretmen hesabında sudo yoksa su ile bu hesaba geçilir)
+ETAP_ADMIN='etapadmin'
+
+# ---------- Listeler ----------
+# Arayüzde "Kaydet" ya da "Kur" denince bu bölüm kendiliğinden güncellenir.
+# Böylece listeler betikle birlikte taşınır (USB, Paylaş).
+KLASOR_ADI="Öğretmen Dosyaları"
+# >>> LISTELER >>>
+ANASAYFA_VARSAYILAN='https://www.google.com'
+# Yer imi çubuğuna eklenecek siteler (Ad|Adres)
+YER_IMLERI='EBA|https://www.eba.gov.tr
+e-Okul|https://e-okul.meb.gov.tr
+MEBBİS|https://mebbis.meb.gov.tr
+ÖBA|https://www.oba.gov.tr'
+
+# Masaüstü "Öğretmen Dosyaları" içindeki branş klasörleri
+BRANSLAR='Türkçe
+Matematik
+Fen Bilimleri
+Sosyal Bilgiler
+TC İnkılap Tarihi ve Atatürkçülük
+İngilizce
+Arapça
+Din Kültürü ve Ahlak Bilgisi
+Kuran-ı Kerim
+Peygamberimizin Hayatı
+Temel Dini Bilgiler
+Bilişim Teknolojileri ve Yazılım
+Teknoloji ve Tasarım
+Görsel Sanatlar
+Müzik
+Beden Eğitimi ve Spor
+Rehberlik'
+# <<< LISTELER <<<
+
+# ================= ARAYÜZ =================
+# Parametresiz çalıştırılınca ve ekran varsa GTK arayüzü açılır.
+# Arayüz normal kullanıcıyla çalışır, işlemleri bu betiği parametreyle çağırarak yapar.
+GUI_KOD="$(cat <<'PY'
+import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+(BETIK, SURUM, BETIK_IMLER, BETIK_BRANS, KLASOR_ADI, BETIK_ANASAYFA,
+ PAROLA_VAR, ETAP_ADMIN, ADRESLER, KURULU_YOL, AYAR_DIZIN) = sys.argv[1:12]
+ADRESLER = ADRESLER.split()
+DURUM_DIZIN = "/var/lib/tahta-kurulum"
+# Betiğe yazılamazsa (salt okunur yer) listeler buraya yedeklenir
+AYAR_DOSYA = os.path.expanduser("~/.config/tahta-ayar/listeler.json")
+SECIM_DOSYA = os.path.expanduser("~/.config/tahta-ayar/secimler.json")
+
+# (anahtar, etiket, varsayılan olarak seçili mi)
+ADIMLAR = [
+    ("guncelle", "Sistemi güncelle (birkaç dakika sürebilir)", True),
+    ("chrome", "Chrome ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
+    ("firefox", "Firefox ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
+    ("varsayilan", "Varsayılan tarayıcı Chrome olsun", True),
+    ("giris", "ogretmen hesabına otomatik giriş", True),
+    ("klasor", "Masaüstüne Öğretmen Dosyaları klasörü", True),
+    ("temizlik", "Disk temizliği (çöp kutusu, önbellek, eski kayıtlar)", True),
+    ("saat", "Saati eşitle", True),
+    ("kayit", "İşlemleri kayıt dosyasına yaz (/var/log/tahta-kurulum.log)", True),
+    ("oto", "Aracı tahtaya kur, otomatik güncellemeyi aç", True),
+]
+TR_HARF = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
+
+
+def tahta_adi_duzelt(metin):
+    """Türkçe harfleri ve boşlukları ağ adına uygun hale getirir: '6/A Sınıfı' -> '6-a-sinifi'."""
+    a = metin.strip().translate(TR_HARF).lower()
+    a = re.sub(r"[^a-z0-9-]+", "-", a)
+    a = re.sub(r"-+", "-", a).strip("-")
+    return a[:63].strip("-")
+
+# "Varsayılana dön" için ilk listeler
+FABRIKA_ANASAYFA = "https://www.google.com"
+FABRIKA_IMLER = """EBA|https://www.eba.gov.tr
+e-Okul|https://e-okul.meb.gov.tr
+MEBBİS|https://mebbis.meb.gov.tr
+ÖBA|https://www.oba.gov.tr"""
+FABRIKA_BRANS = """Türkçe
+Matematik
+Fen Bilimleri
+Sosyal Bilgiler
+TC İnkılap Tarihi ve Atatürkçülük
+İngilizce
+Arapça
+Din Kültürü ve Ahlak Bilgisi
+Kuran-ı Kerim
+Peygamberimizin Hayatı
+Temel Dini Bilgiler
+Bilişim Teknolojileri ve Yazılım
+Teknoloji ve Tasarım
+Görsel Sanatlar
+Müzik
+Beden Eğitimi ve Spor
+Rehberlik"""
+
+
+def kabuk_tirnak(metin):
+    return "'" + metin.replace("'", "'\\''") + "'"
+
+
+def blok_degistir(ad, satirlar):
+    """Betikteki '# >>> AD >>>' bölümünü verilen satırlarla değiştirir. Hata olursa istisna fırlatır."""
+    with open(BETIK, encoding="utf-8") as f:
+        metin = f.read()
+    m = re.search(r"^# >>> %s >>>\n.*?^# <<< %s <<<$" % (ad, ad), metin, re.S | re.M)
+    if not m:
+        raise RuntimeError("betikte %s bölümü bulunamadı" % ad)
+    blok = "\n".join(["# >>> %s >>>" % ad] + satirlar + ["# <<< %s <<<" % ad])
+    yeni = metin[:m.start()] + blok + metin[m.end():]
+    if yeni == metin:
+        return
+    gecici = BETIK + ".yaziliyor"
+    with open(gecici, "w", encoding="utf-8") as f:
+        f.write(yeni)
+    if subprocess.run(["bash", "-n", gecici], capture_output=True).returncode != 0:
+        os.remove(gecici)
+        raise RuntimeError("yeni betik sözdizimi kontrolünden geçemedi")
+    try:
+        shutil.copymode(BETIK, gecici)
+    except OSError:
+        pass
+    os.replace(gecici, BETIK)
+
+
+def betige_yaz(imler, branslar, anasayfa):
+    """Listeleri betiğin içindeki LISTELER bölümüne yazar."""
+    blok_degistir("LISTELER", [
+        "ANASAYFA_VARSAYILAN=" + kabuk_tirnak(anasayfa),
+        "# Yer imi çubuğuna eklenecek siteler (Ad|Adres)",
+        "YER_IMLERI=" + kabuk_tirnak("\n".join(imler)),
+        "",
+        "# Masaüstü \"" + KLASOR_ADI + "\" içindeki branş klasörleri",
+        "BRANSLAR=" + kabuk_tirnak("\n".join(branslar)),
+    ])
+
+
+def betige_parola_yaz(parola):
+    """Parolayı base64 olarak betiğin PAROLA bölümüne yazar."""
+    import base64
+    b64 = base64.b64encode(parola.encode("utf-8")).decode("ascii")
+    blok_degistir("PAROLA", ["ETAP_PAROLA_KAYIT='%s'" % b64])
+
+
+def parola_dogrula(parola):
+    """su ile yönetici hesabına girmeyi dener. True/False, denenemezse None."""
+    import pty, select, signal
+    try:
+        pid, fd = pty.fork()
+    except OSError:
+        return None
+    if pid == 0:
+        os.environ["LC_ALL"] = "C"
+        try:
+            os.execvp("su", ["su", ETAP_ADMIN, "-c", "true"])
+        finally:
+            os._exit(127)
+    tampon, gonderildi, son = b"", False, time.time() + 15
+    while time.time() < son:
+        hazir, _, _ = select.select([fd], [], [], 0.5)
+        if not hazir:
+            continue
+        try:
+            veri = os.read(fd, 1024)
+        except OSError:
+            break
+        if not veri:
+            break
+        tampon += veri
+        if not gonderildi and b"assword" in tampon:
+            os.write(fd, (parola + "\n").encode("utf-8"))
+            gonderildi = True
+    bitmis, durum = os.waitpid(pid, os.WNOHANG)
+    if not bitmis:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        return None
+    if b"does not exist" in tampon or not gonderildi:
+        return None
+    return os.WIFEXITED(durum) and os.WEXITSTATUS(durum) == 0
+
+
+def surum_demet(v):
+    try:
+        return tuple(int(x) for x in v.strip().split("."))
+    except Exception:
+        return (0,)
+
+
+def kurulu_surum():
+    if not os.path.isfile(KURULU_YOL):
+        return ""
+    try:
+        r = subprocess.run(["bash", KURULU_YOL, "--saglik"], capture_output=True, text=True, timeout=10)
+        return (r.stdout.strip().splitlines() or [""])[-1]
+    except Exception:
+        return ""
+
+
+def kanal_oku():
+    k = (dosya_oku(os.path.join(AYAR_DIZIN, "kanal")) or "").strip()
+    return k if k == "deneme" else "kararli"
+
+
+def yayindaki_surum(kanal):
+    """Yayındaki sürüm bilgisini indirir (imza burada değil, kurulumda denetlenir)."""
+    import urllib.request
+    ad = "deneme.json" if kanal == "deneme" else "surum.json"
+    son_hata = None
+    for a in ADRESLER:
+        try:
+            with urllib.request.urlopen(a + "/" + ad, timeout=8) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception as e:
+            son_hata = e
+    raise RuntimeError(son_hata)
+
+
+def kenar(w, n=10):
+    for k in ("top", "bottom", "start", "end"):
+        getattr(w, "set_margin_" + k)(n)
+    return w
+
+
+def dosya_oku(yol):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            return f.read()
+    except Exception:
+        return None
+
+
+class Pencere(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Tahta Ayar")
+        self.set_default_size(760, 600)
+        self.calisiyor = False
+        self.ayar = Gtk.Settings.get_default()
+        self.parola_var = PAROLA_VAR == "1"
+        self.temizlenecek = []
+        self.kanal_yukleniyor = False
+
+        # Başlık çubuğu: ad + sürüm, gece/gündüz, paylaş
+        hb = Gtk.HeaderBar(show_close_button=True)
+        hb.set_title("Tahta Ayar")
+        hb.set_subtitle("sürüm " + SURUM)
+        self.set_titlebar(hb)
+        self.tema_btn = Gtk.Button(label="🌙 Gece")
+        self.tema_btn.set_tooltip_text("Gece / gündüz modu")
+        self.tema_btn.connect("clicked", self.tema_degistir)
+        hb.pack_end(self.tema_btn)
+        paylas = Gtk.Button(label="📤 Paylaş")
+        paylas.set_tooltip_text("Betiği USB belleğe ya da bir klasöre kopyala")
+        paylas.connect("clicked", self.paylas)
+        hb.pack_end(paylas)
+        self.yeni_btn = Gtk.Button(label="⬆ Yeni sürüm")
+        self.yeni_btn.get_style_context().add_class("suggested-action")
+        self.yeni_btn.set_no_show_all(True)
+        self.yeni_btn.connect("clicked", lambda _: self.defter.set_current_page(3))
+        hb.pack_start(self.yeni_btn)
+
+        ana = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 12)
+        self.add(ana)
+        self.defter = Gtk.Notebook()
+        ana.pack_start(self.defter, True, True, 0)
+        self.defter.append_page(self.kurulum_sayfasi(), Gtk.Label(label="Kurulum"))
+        self.defter.append_page(self.listeler_sayfasi(), Gtk.Label(label="Listeler"))
+        self.defter.append_page(self.durum_sayfasi(), Gtk.Label(label="Durum"))
+        self.defter.append_page(self.guncelleme_sayfasi(), Gtk.Label(label="Güncelleme"))
+        self.defter.connect("switch-page", self.sayfa_degisti)
+        self.connect("destroy", self.kapanirken)
+        GLib.idle_add(self.guncelleme_denetle)
+
+        imza = Gtk.Label(label="© 2026-2027 Mehmet Karadeniz · Tahta Ayar " + SURUM)
+        imza.set_opacity(0.6)
+        ana.pack_start(imza, False, False, 0)
+
+    # ---------------- Kurulum ----------------
+    def kurulum_sayfasi(self):
+        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10))
+
+        kur_cerceve = Gtk.Frame(label=" Kurulum ")
+        kk = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
+        kur_cerceve.add(kk)
+        satir = Gtk.Box(spacing=8)
+        satir.pack_start(Gtk.Label(label="Ana sayfa:"), False, False, 0)
+        self.anasayfa = Gtk.Entry(text="https://www.google.com")
+        satir.pack_start(self.anasayfa, True, True, 0)
+        kk.pack_start(satir, False, False, 0)
+        secimler = {}
+        try:
+            secimler = json.loads(dosya_oku(SECIM_DOSYA) or "{}")
+        except Exception:
+            pass
+        izgara = Gtk.Grid(column_spacing=16, row_spacing=4)
+        self.adim_kutulari = {}
+        for i, (anahtar, etiket, varsayilan) in enumerate(ADIMLAR):
+            cb = Gtk.CheckButton(label=etiket)
+            cb.set_active(secimler.get(anahtar, varsayilan))
+            self.adim_kutulari[anahtar] = cb
+            izgara.attach(cb, i % 2, i // 2, 1, 1)
+        kk.pack_start(izgara, False, False, 0)
+        tum = Gtk.Box(spacing=8)
+        hepsi = Gtk.Button(label="Tümünü seç")
+        hepsi.connect("clicked", lambda _: [c.set_active(True) for c in self.adim_kutulari.values()])
+        hicbiri = Gtk.Button(label="Hiçbirini seçme")
+        hicbiri.connect("clicked", lambda _: [c.set_active(False) for c in self.adim_kutulari.values()])
+        tum.pack_start(hepsi, False, False, 0)
+        tum.pack_start(hicbiri, False, False, 0)
+        kk.pack_start(tum, False, False, 0)
+
+        ad_satir = Gtk.Box(spacing=8)
+        ad_satir.pack_start(Gtk.Label(label="Tahta adı:"), False, False, 0)
+        self.tahta_adi = Gtk.Entry(placeholder_text="boş bırakırsan değişmez (ör. 6-a)")
+        self.tahta_adi.set_text(secimler.get("tahta_adi", ""))
+        ad_satir.pack_start(self.tahta_adi, True, True, 0)
+        self.tahta_adi_onizleme = Gtk.Label(label="", xalign=0)
+        self.tahta_adi_onizleme.set_opacity(0.7)
+        ad_satir.pack_start(self.tahta_adi_onizleme, False, False, 0)
+        self.tahta_adi.connect("changed", lambda e: self.tahta_adi_onizleme.set_text(
+            ("→ " + tahta_adi_duzelt(e.get_text())) if e.get_text().strip() else ""))
+        kk.pack_start(ad_satir, False, False, 0)
+        kk.pack_start(Gtk.Label(label="Ana sayfa, yer imleri ve branşlar 'Kur' denince betiğe kaydedilir.", xalign=0), False, False, 0)
+        self.kur_btn = Gtk.Button(label="Kur")
+        self.kur_btn.get_style_context().add_class("suggested-action")
+        self.kur_btn.connect("clicked", self.kur)
+        kk.pack_start(self.kur_btn, False, False, 0)
+        kutu.pack_start(kur_cerceve, False, False, 0)
+
+        sif_cerceve = Gtk.Frame(label=" Sıfırla ")
+        sk = kenar(Gtk.Box(spacing=8))
+        sif_cerceve.add(sk)
+        self.sifirla_btn = Gtk.Button(label="Sadece bu betiğin ayarlarını kaldır")
+        self.sifirla_btn.connect("clicked", self.sifirla)
+        sk.pack_start(self.sifirla_btn, True, True, 0)
+        self.fabrika_btn = Gtk.Button(label="İlk açılış ayarlarına döndür")
+        self.fabrika_btn.get_style_context().add_class("destructive-action")
+        self.fabrika_btn.connect("clicked", self.fabrika)
+        sk.pack_start(self.fabrika_btn, True, True, 0)
+        kutu.pack_start(sif_cerceve, False, False, 0)
+
+        kaydir = Gtk.ScrolledWindow()
+        kaydir.set_vexpand(True)
+        self.cikti = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        kaydir.add(self.cikti)
+        kutu.pack_start(kaydir, True, True, 0)
+        return kutu
+
+    # ---------------- Listeler ----------------
+    def metin_kutusu(self, baslik, aciklama):
+        cerceve = Gtk.Frame(label=" " + baslik + " ")
+        ic = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 8)
+        cerceve.add(ic)
+        lbl = Gtk.Label(label=aciklama, xalign=0)
+        lbl.set_line_wrap(True)
+        lbl.set_opacity(0.7)
+        ic.pack_start(lbl, False, False, 0)
+        kaydir = Gtk.ScrolledWindow()
+        kaydir.set_vexpand(True)
+        tv = Gtk.TextView(monospace=True)
+        kaydir.add(tv)
+        ic.pack_start(kaydir, True, True, 0)
+        return cerceve, tv
+
+    def listeler_sayfasi(self):
+        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
+        yan = Gtk.Box(spacing=10, homogeneous=True)
+        c1, self.imler_tv = self.metin_kutusu(
+            "Yer imleri", "Her satıra bir site: Ad | Adres\nÖrnek: EBA | https://www.eba.gov.tr")
+        c2, self.brans_tv = self.metin_kutusu(
+            "Branş klasörleri", "Her satıra bir klasör adı.\nMasaüstü > " + KLASOR_ADI + " içinde oluşturulur.")
+        yan.pack_start(c1, True, True, 0)
+        yan.pack_start(c2, True, True, 0)
+        kutu.pack_start(yan, True, True, 0)
+
+        alt = Gtk.Box(spacing=8)
+        self.liste_durum = Gtk.Label(label="", xalign=0)
+        alt.pack_start(self.liste_durum, True, True, 0)
+        varsayilan = Gtk.Button(label="Varsayılana dön")
+        varsayilan.connect("clicked", self.listeleri_varsayilana)
+        alt.pack_end(varsayilan, False, False, 0)
+        kaydet = Gtk.Button(label="Kaydet")
+        kaydet.get_style_context().add_class("suggested-action")
+        kaydet.connect("clicked", lambda _: self.listeleri_kaydet(goster=True))
+        alt.pack_end(kaydet, False, False, 0)
+        kutu.pack_start(alt, False, False, 0)
+
+        # Listeler betiğin içinden gelir. Betiğe yazılamamışsa yerel yedek kullanılır.
+        imler, brans, anasayfa = BETIK_IMLER, BETIK_BRANS, BETIK_ANASAYFA
+        kayit = dosya_oku(AYAR_DOSYA)
+        if kayit:
+            try:
+                d = json.loads(kayit)
+                if d.get("sadece_yerel"):
+                    imler = d.get("yer_imleri", imler)
+                    brans = d.get("branslar", brans)
+                    anasayfa = d.get("anasayfa", anasayfa)
+            except Exception:
+                pass
+        self.imler_tv.get_buffer().set_text(self.imler_gorunum(imler))
+        self.brans_tv.get_buffer().set_text(brans)
+        self.anasayfa.set_text(anasayfa or FABRIKA_ANASAYFA)
+        return kutu
+
+    @staticmethod
+    def imler_gorunum(metin):
+        return "\n".join(" | ".join(p.strip() for p in s.split("|", 1)) for s in metin.strip().splitlines() if s.strip())
+
+    @staticmethod
+    def tv_metin(tv):
+        b = tv.get_buffer()
+        return b.get_text(b.get_start_iter(), b.get_end_iter(), False)
+
+    def listeleri_al(self):
+        """Geçerli yer imlerini, branşları ve hatalı satırları döndürür."""
+        imler, hatali = [], []
+        for s in self.tv_metin(self.imler_tv).splitlines():
+            s = s.strip()
+            if not s:
+                continue
+            if "|" in s:
+                ad, url = (p.strip() for p in s.split("|", 1))
+                if ad and (url.startswith("http://") or url.startswith("https://")):
+                    imler.append(ad + "|" + url)
+                    continue
+            hatali.append(s)
+        branslar = []
+        for s in self.tv_metin(self.brans_tv).splitlines():
+            s = s.strip().replace("/", "-")
+            if s and s not in (".", "..") and s not in branslar:
+                branslar.append(s)
+        return imler, branslar, hatali
+
+    def listeleri_kaydet(self, goster=False):
+        imler, branslar, hatali = self.listeleri_al()
+        anasayfa = self.anasayfa.get_text().strip() or FABRIKA_ANASAYFA
+        yerel = False
+        try:
+            betige_yaz(imler, branslar, anasayfa)
+            hata = None
+        except Exception as e:
+            yerel, hata = True, e
+        try:
+            os.makedirs(os.path.dirname(AYAR_DOSYA), exist_ok=True)
+            with open(AYAR_DOSYA, "w", encoding="utf-8") as f:
+                json.dump({"sadece_yerel": yerel, "anasayfa": anasayfa, "yer_imleri": "\n".join(imler),
+                           "branslar": "\n".join(branslar)}, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            if yerel:
+                self.liste_durum.set_text("✖ Kaydedilemedi: %s" % e)
+                return imler, branslar, hatali
+        if yerel:
+            self.liste_durum.set_text("⚠ Betiğe yazılamadı (%s). Listeler yalnızca bu hesapta saklandı." % hata)
+        elif goster:
+            m = "✔ Betiğe kaydedildi: %d yer imi, %d branş." % (len(imler), len(branslar))
+            if hatali:
+                m += "  ✖ Atlanan satır: " + ", ".join(hatali[:3]) + ("…" if len(hatali) > 3 else "")
+            self.liste_durum.set_text(m)
+        return imler, branslar, hatali
+
+    def listeleri_varsayilana(self, _):
+        if self.soru("Listeler varsayılana dönsün mü?", "Yer imleri, branşlar ve ana sayfa ilk haline döner."):
+            self.imler_tv.get_buffer().set_text(self.imler_gorunum(FABRIKA_IMLER))
+            self.brans_tv.get_buffer().set_text(FABRIKA_BRANS)
+            self.anasayfa.set_text(FABRIKA_ANASAYFA)
+            self.listeleri_kaydet(goster=True)
+
+    # ---------------- Durum ----------------
+    def durum_sayfasi(self):
+        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
+        ust = Gtk.Box(spacing=8)
+        self.durum_saat = Gtk.Label(label="", xalign=0)
+        self.durum_saat.set_opacity(0.7)
+        ust.pack_start(self.durum_saat, True, True, 0)
+        yenile = Gtk.Button(label="🔄 Yenile")
+        yenile.connect("clicked", lambda _: self.durum_yenile())
+        ust.pack_end(yenile, False, False, 0)
+        rapor = Gtk.Button(label="📄 Raporu kaydet")
+        rapor.set_tooltip_text("Durum bilgilerini metin dosyası olarak USB belleğe ya da bir klasöre kaydet")
+        rapor.connect("clicked", self.rapor_kaydet)
+        ust.pack_end(rapor, False, False, 0)
+        self.son_durum = []
+        kutu.pack_start(ust, False, False, 0)
+        kaydir = Gtk.ScrolledWindow()
+        kaydir.set_vexpand(True)
+        self.durum_liste = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        kaydir.add(self.durum_liste)
+        kutu.pack_start(kaydir, True, True, 0)
+        return kutu
+
+    def durum_satiri(self, isaret, baslik, deger):
+        satir = kenar(Gtk.Box(spacing=10), 6)
+        i = Gtk.Label(label=isaret)
+        i.set_size_request(28, -1)
+        satir.pack_start(i, False, False, 0)
+        b = Gtk.Label(label=baslik, xalign=0)
+        b.set_size_request(220, -1)
+        satir.pack_start(b, False, False, 0)
+        d = Gtk.Label(label=deger, xalign=0, selectable=True)
+        d.set_line_wrap(True)
+        satir.pack_start(d, True, True, 0)
+        self.durum_liste.add(satir)
+
+    def durum_bilgileri(self):
+        """Arka planda çalışır. (işaret, başlık, değer) listesi döndürür."""
+        S = []
+        ok, no, bilgi, bilinmez = "✔", "✖", "ℹ", "?"
+
+        os_ad = "bilinmiyor"
+        for s in (dosya_oku("/etc/os-release") or "").splitlines():
+            if s.startswith("PRETTY_NAME="):
+                os_ad = s.split("=", 1)[1].strip('"')
+        S.append((bilgi, "Sistem", os_ad))
+        S.append((bilgi, "Tahta adı", socket.gethostname()))
+        try:
+            ip = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
+        except Exception:
+            ip = []
+        S.append((bilgi, "IP adresi", ", ".join(ip) if ip else "yok"))
+        try:
+            d = shutil.disk_usage("/")
+            bos = d.free / 1024 ** 3
+            S.append((ok if bos >= 5 else no, "Boş disk", "%.1f GB boş / %.1f GB" % (bos, d.total / 1024 ** 3)))
+        except Exception:
+            S.append((bilinmez, "Boş disk", "okunamadı"))
+        S.append((bilgi, "Saat", time.strftime("%d.%m.%Y %H:%M")))
+        try:
+            socket.create_connection(("www.eba.gov.tr", 443), timeout=4).close()
+            S.append((ok, "İnternet (EBA)", "erişilebilir"))
+        except Exception:
+            S.append((no, "İnternet (EBA)", "erişilemiyor"))
+        S.append((bilgi, "Oturum açan kullanıcı", os.environ.get("USER") or str(os.getuid())))
+
+        # Chrome / Chromium
+        chrome_var = shutil.which("google-chrome") or shutil.which("google-chrome-stable") or os.path.isdir("/opt/google/chrome")
+        chromium_var = shutil.which("chromium") or shutil.which("chromium-browser")
+        for ad, var, yol in (("Chrome ayarları", chrome_var, "/etc/opt/chrome/policies/managed/tahta-ayar.json"),
+                             ("Chromium ayarları", chromium_var, "/etc/chromium/policies/managed/tahta-ayar.json")):
+            if not var:
+                continue
+            m = dosya_oku(yol)
+            if not m:
+                S.append((no, ad, "uygulanmamış"))
+                continue
+            try:
+                p = json.loads(m)
+                n = len([b for b in p.get("ManagedBookmarks", []) if "url" in b])
+                S.append((ok, ad, "uygulanmış · ana sayfa %s · %d yer imi" % (p.get("HomepageLocation", "?"), n)))
+            except Exception:
+                S.append((bilinmez, ad, "dosya var ama okunamadı"))
+
+        # Firefox
+        if shutil.which("firefox") or shutil.which("firefox-esr"):
+            m = dosya_oku("/etc/firefox/policies/policies.json")
+            try:
+                p = json.loads(m)["policies"] if m else {}
+            except Exception:
+                p = {}
+            if "uBlock0@raymondhill.net" in p.get("ExtensionSettings", {}):
+                n = len([b for b in p.get("Bookmarks", []) if b.get("Folder") == "MEB"])
+                S.append((ok, "Firefox ayarları", "uygulanmış · ana sayfa %s · %d yer imi" % (p.get("Homepage", {}).get("URL", "?"), n)))
+            else:
+                S.append((no, "Firefox ayarları", "uygulanmamış"))
+
+        # Otomatik giriş
+        m = dosya_oku("/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf")
+        kul = None
+        for s in (m or "").splitlines():
+            if s.strip().startswith("autologin-user="):
+                kul = s.split("=", 1)[1].strip()
+        if not kul:
+            S.append((no, "Otomatik giriş", "ayarlanmamış"))
+        else:
+            try:
+                import pwd
+                pwd.getpwnam(kul)
+                S.append((ok, "Otomatik giriş", kul))
+            except KeyError:
+                S.append((no, "Otomatik giriş", kul + " (bu kullanıcı yok!)"))
+
+        # Öğretmen Dosyaları
+        try:
+            import pwd
+            ev = pwd.getpwnam("ogretmen").pw_dir
+            adaylar = [os.path.join(ev, m, KLASOR_ADI) for m in ("Masaüstü", "Desktop")]
+            try:
+                bulunan = next((a for a in adaylar if os.path.isdir(a)), None)
+                if bulunan:
+                    n = len([x for x in os.listdir(bulunan) if os.path.isdir(os.path.join(bulunan, x))])
+                    S.append((ok, KLASOR_ADI, "%d branş klasörü" % n))
+                elif os.access(ev, os.R_OK | os.X_OK):
+                    S.append((no, KLASOR_ADI, "yok"))
+                else:
+                    S.append((bilinmez, KLASOR_ADI, "bu hesaptan görülemiyor (ogretmen hesabında bak)"))
+            except PermissionError:
+                S.append((bilinmez, KLASOR_ADI, "bu hesaptan görülemiyor (ogretmen hesabında bak)"))
+        except KeyError:
+            S.append((no, KLASOR_ADI, "ogretmen kullanıcısı yok"))
+
+        # Varsayılan tarayıcı
+        try:
+            vt = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True,
+                                text=True, timeout=5).stdout.strip()
+        except Exception:
+            vt = ""
+        if vt:
+            S.append((ok if "chrom" in vt.lower() else no, "Varsayılan tarayıcı", vt))
+        else:
+            S.append((bilinmez, "Varsayılan tarayıcı", "okunamadı"))
+
+        # Saat eşitleme
+        try:
+            es = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], capture_output=True,
+                                text=True, timeout=5).stdout.strip()
+        except Exception:
+            es = ""
+        if es == "yes":
+            S.append((ok, "Saat eşitleme", "otomatik eşitleniyor"))
+        elif es == "no":
+            S.append((no, "Saat eşitleme", "eşitlenmemiş (okul ağı NTP'yi engelliyor olabilir)"))
+        else:
+            S.append((bilinmez, "Saat eşitleme", "okunamadı"))
+
+        # Kayıt dosyası
+        kayit = "/var/log/tahta-kurulum.log"
+        if os.path.exists(kayit):
+            st = os.stat(kayit)
+            S.append((ok, "Kayıt dosyası", "%s · %.0f KB · son: %s" % (kayit, st.st_size / 1024,
+                                                                          time.strftime("%d.%m.%Y %H:%M", time.localtime(st.st_mtime)))))
+        else:
+            S.append((no, "Kayıt dosyası", "henüz yok"))
+
+        # Kendini güncelleme
+        ks = kurulu_surum()
+        S.append((ok if ks else no, "Tahtaya kurulu araç", ("sürüm " + ks + " · " + KURULU_YOL) if ks else "kurulu değil"))
+        try:
+            zaman = subprocess.run(["systemctl", "is-enabled", "tahta-ayar-guncelle.timer"], capture_output=True,
+                                   text=True, timeout=5).stdout.strip()
+        except Exception:
+            zaman = ""
+        if zaman == "enabled":
+            S.append((ok, "Otomatik güncelleme", "açık · kanal: " + ("deneme" if kanal_oku() == "deneme" else "kararlı")))
+        else:
+            S.append((no, "Otomatik güncelleme", "kapalı"))
+        son = (dosya_oku(os.path.join(DURUM_DIZIN, "son-guncelleme")) or "").strip()
+        if son:
+            S.append((bilgi, "Son güncelleme", son))
+        bek = (dosya_oku(os.path.join(DURUM_DIZIN, "bekleyen-ayar")) or "").strip()
+        if bek:
+            S.append((bilgi, "Bekleyen ayarlar", bek + " (tahta yeniden açılınca uygulanacak)"))
+        S.append((ok if self.parola_var else bilinmez, "Yönetici parolası",
+                  "kayıtlı" if self.parola_var else "kayıtlı değil (ilk işlemde sorulur)"))
+
+        if os.path.exists("/var/lib/tahta-kurulum/fabrika"):
+            S.append((bilgi, "İlk açılış ayarlarına dönüş", "bekliyor, tahta yeniden başlayınca uygulanacak"))
+        return S
+
+    def durum_yenile(self):
+        for c in self.durum_liste.get_children():
+            self.durum_liste.remove(c)
+        self.durum_saat.set_text("Kontrol ediliyor…")
+
+        def is_():
+            try:
+                veri = self.durum_bilgileri()
+            except Exception as e:
+                veri = [("✖", "Hata", str(e))]
+            GLib.idle_add(self.durum_goster, veri)
+
+        threading.Thread(target=is_, daemon=True).start()
+
+    def rapor_kaydet(self, _):
+        if not self.son_durum:
+            self.bilgi("Önce durumu yenile", "Rapor, son kontrolün sonuçlarından hazırlanır.")
+            return
+        d = Gtk.FileChooserDialog(title="Raporun kaydedileceği klasörü seç (ör. USB bellek)", transient_for=self,
+                                  action=Gtk.FileChooserAction.SELECT_FOLDER)
+        d.add_buttons("Vazgeç", Gtk.ResponseType.CANCEL, "Kaydet", Gtk.ResponseType.OK)
+        if d.run() == Gtk.ResponseType.OK:
+            ad = "tahta-raporu-%s-%s.txt" % (socket.gethostname(), time.strftime("%Y%m%d-%H%M"))
+            hedef = os.path.join(d.get_filename(), ad)
+            satirlar = ["Tahta Ayar %s - durum raporu" % SURUM, time.strftime("%d.%m.%Y %H:%M"), ""]
+            genislik = max(len(b) for _, b, _ in self.son_durum)
+            satirlar += ["%s  %s  %s" % (i, b.ljust(genislik), v) for i, b, v in self.son_durum]
+            satirlar += ["", "© 2026-2027 Mehmet Karadeniz"]
+            try:
+                with open(hedef, "w", encoding="utf-8") as f:
+                    f.write("\n".join(satirlar) + "\n")
+                self.bilgi("Rapor kaydedildi", hedef)
+            except Exception as e:
+                self.bilgi("Kaydedilemedi", str(e))
+        d.destroy()
+
+    def durum_goster(self, veri):
+        self.son_durum = veri
+        for c in self.durum_liste.get_children():
+            self.durum_liste.remove(c)
+        for s in veri:
+            self.durum_satiri(*s)
+        self.durum_liste.show_all()
+        self.durum_saat.set_text("Son kontrol: " + time.strftime("%H:%M:%S"))
+        return False
+
+    def sayfa_degisti(self, _defter, _sayfa, no):
+        if no == 2 and not self.calisiyor:
+            self.durum_yenile()
+
+    # ---------------- Güncelleme ----------------
+    def guncelleme_sayfasi(self):
+        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10))
+        izgara = Gtk.Grid(column_spacing=16, row_spacing=8)
+        self.g_etiket = {}
+        satirlar = [("dosya", "Bu dosyanın sürümü"), ("kurulu", "Tahtaya kurulu sürüm"),
+                    ("yayin", "Yayındaki sürüm"), ("not", "Bu sürümde"), ("son", "Son güncelleme")]
+        for i, (k, baslik) in enumerate(satirlar):
+            izgara.attach(Gtk.Label(label=baslik, xalign=0), 0, i, 1, 1)
+            e = Gtk.Label(label="…", xalign=0, selectable=True)
+            e.set_line_wrap(True)
+            e.set_max_width_chars(60)
+            izgara.attach(e, 1, i, 1, 1)
+            self.g_etiket[k] = e
+        self.g_etiket["dosya"].set_text(SURUM)
+        n = len(satirlar)
+        izgara.attach(Gtk.Label(label="Güncelleme kanalı", xalign=0), 0, n, 1, 1)
+        self.kanal_kutu = Gtk.ComboBoxText()
+        self.kanal_kutu.append("kararli", "Kararlı (tüm tahtalar)")
+        self.kanal_kutu.append("deneme", "Deneme (önce bu tahtada dene)")
+        self.kanal_yukleniyor = True
+        self.kanal_kutu.set_active_id(kanal_oku())
+        self.kanal_yukleniyor = False
+        self.kanal_kutu.connect("changed", self.kanal_degisti)
+        izgara.attach(self.kanal_kutu, 1, n, 1, 1)
+        kutu.pack_start(izgara, False, False, 0)
+
+        bilgi = Gtk.Label(xalign=0, label=(
+            "Araç tahtaya kuruluysa günde bir kez kendisi denetler. Yeni sürüm yalnızca imzası "
+            "doğrulanırsa kurulur. Yayıncının seçtiği ayarlar tahta yeniden açılınca, "
+            "giriş ekranından önce uygulanır."))
+        bilgi.set_line_wrap(True)
+        bilgi.set_max_width_chars(70)
+        bilgi.set_opacity(0.7)
+        kutu.pack_start(bilgi, False, False, 0)
+
+        dugme = Gtk.Box(spacing=8)
+        denetle = Gtk.Button(label="🔄 Denetle")
+        denetle.connect("clicked", lambda _: self.guncelleme_denetle())
+        dugme.pack_start(denetle, False, False, 0)
+        self.guncelle_btn = Gtk.Button(label="⬆ Güncelle")
+        self.guncelle_btn.get_style_context().add_class("suggested-action")
+        self.guncelle_btn.set_sensitive(False)
+        self.guncelle_btn.connect("clicked", self.guncelle)
+        dugme.pack_start(self.guncelle_btn, False, False, 0)
+        self.geri_btn = Gtk.Button(label="↩ Önceki sürüme dön")
+        self.geri_btn.connect("clicked", self.geri_al)
+        dugme.pack_start(self.geri_btn, False, False, 0)
+        self.parola_btn = Gtk.Button(label="🔑 Yönetici parolası")
+        self.parola_btn.set_tooltip_text("etapadmin parolasını gir ya da değiştir")
+        self.parola_btn.connect("clicked", self.parola_degistir)
+        dugme.pack_end(self.parola_btn, False, False, 0)
+        kutu.pack_start(dugme, False, False, 0)
+        return kutu
+
+    def guncelleme_denetle(self):
+        self.g_etiket["yayin"].set_text("denetleniyor…")
+        kanal = self.kanal_kutu.get_active_id() or "kararli"
+
+        def is_():
+            kurulu = kurulu_surum()
+            son = (dosya_oku(os.path.join(DURUM_DIZIN, "son-guncelleme")) or "").strip()
+            try:
+                d = yayindaki_surum(kanal)
+                hata = None
+            except Exception as e:
+                d, hata = {}, e
+            GLib.idle_add(self.guncelleme_goster, kurulu, son, d, hata)
+
+        threading.Thread(target=is_, daemon=True).start()
+        return False
+
+    def guncelleme_goster(self, kurulu, son, d, hata):
+        self.g_etiket["kurulu"].set_text(kurulu or "kurulu değil")
+        self.g_etiket["son"].set_text(son or "-")
+        self.geri_btn.set_sensitive(os.path.isfile(KURULU_YOL + ".yedek"))
+        if hata:
+            self.g_etiket["yayin"].set_text("alınamadı (internet yok ya da adres engelli)")
+            self.g_etiket["not"].set_text("-")
+            self.guncelle_btn.set_sensitive(False)
+            self.yeni_btn.hide()
+            return False
+        yayin = str(d.get("surum", "?"))
+        karsi = kurulu or SURUM
+        yeni = surum_demet(yayin) > surum_demet(karsi) and not d.get("durdur")
+        ek = ""
+        if d.get("durdur"):
+            ek = " · güncellemeler durduruldu"
+        elif yeni:
+            ek = " · yeni"
+        else:
+            ek = " · güncel"
+        self.g_etiket["yayin"].set_text(yayin + ek)
+        self.g_etiket["not"].set_text(d.get("not") or "-")
+        self.guncelle_btn.set_sensitive(yeni and not self.calisiyor)
+        if yeni:
+            self.yeni_btn.set_label("⬆ Yeni sürüm " + yayin)
+            self.yeni_btn.show()
+        else:
+            self.yeni_btn.hide()
+        return False
+
+    def guncelle(self, _):
+        self.yetkili_calistir(["--guncelle", "--asil-yol=" + BETIK], bitince=lambda: self.bilgi(
+            "Güncelleme bitti", "Yeni sürümün açılması için aracı kapatıp yeniden aç."))
+
+    def geri_al(self, _):
+        if self.soru("Önceki sürüme dönülsün mü?",
+                     "Tahtaya kurulu araç bir önceki sürümüne döner. Geri alınan sürüm otomatik "
+                     "olarak yeniden kurulmaz."):
+            self.yetkili_calistir(["--geri-al"], bitince=self.guncelleme_denetle)
+
+    def kanal_degisti(self, kutu):
+        if self.kanal_yukleniyor:
+            return
+        self.yetkili_calistir(["--kanal=" + (kutu.get_active_id() or "kararli")], bitince=self.guncelleme_denetle)
+
+    # ---------------- Yönetici parolası ----------------
+    def parola_sor(self, baslik):
+        """Parolayı sorar ve doğrular. İptal edilirse None döner."""
+        while True:
+            d = Gtk.Dialog(title="Yönetici parolası", transient_for=self, modal=True)
+            d.add_buttons("Vazgeç", Gtk.ResponseType.CANCEL, "Tamam", Gtk.ResponseType.OK)
+            d.set_default_response(Gtk.ResponseType.OK)
+            ic = kenar(d.get_content_area(), 12)
+            ic.set_spacing(8)
+            lbl = Gtk.Label(label=baslik, xalign=0)
+            lbl.set_line_wrap(True)
+            ic.pack_start(lbl, False, False, 0)
+            giris = Gtk.Entry(visibility=False, activates_default=True)
+            giris.set_placeholder_text(ETAP_ADMIN + " parolası")
+            ic.pack_start(giris, False, False, 0)
+            d.show_all()
+            cevap = d.run()
+            parola = giris.get_text()
+            d.destroy()
+            if cevap != Gtk.ResponseType.OK or not parola:
+                return None
+            sonuc = parola_dogrula(parola)
+            if sonuc is False:
+                baslik = "Parola yanlış. Tekrar dene."
+                continue
+            return parola
+
+    def parola_kaydet(self, parola):
+        """Parolayı betiğe yazar. Yazılamazsa (ör. tahtaya kurulu, salt okunur) geçici dosya yolunu döndürür."""
+        try:
+            betige_parola_yaz(parola)
+            self.parola_var = True
+            return None
+        except Exception:
+            fd, yol = tempfile.mkstemp(prefix="tahta-p-")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(parola)
+            os.chmod(yol, 0o600)
+            self.temizlenecek.append(yol)
+            return yol
+
+    def yetkili_calistir(self, argumanlar, bitince=None, gecici=()):
+        """Yönetici yetkisi gereken işlemler. Parola kayıtlı değilse bir kez sorulur."""
+        if os.getuid() == 0 or self.parola_var:
+            self.calistir(argumanlar, bitince, gecici)
+            return
+        parola = self.parola_sor("Bu işlem için " + ETAP_ADMIN + " parolası gerekiyor. Bir kez girmen yeter, "
+                                 "araç parolayı saklar ve bir daha sormaz.")
+        if parola is None:
+            # Kayıtlı parola yok: betik kendi parola penceresini açar
+            self.calistir(argumanlar, bitince, gecici)
+            return
+        yol = self.parola_kaydet(parola)
+        if yol is None:
+            self.calistir(argumanlar, bitince, gecici)
+            return
+        # Betiğe yazılamadı: önce tahtaya kurulu araca kaydedilir, sonra işlem yapılır
+        ek = "--parola-dosya=" + yol
+
+        def sonra():
+            self.parola_var = os.path.isfile(KURULU_YOL) and BETIK == KURULU_YOL
+            self.calistir(argumanlar + [ek], bitince, gecici, temizle=False)
+
+        self.calistir(["--parola-kaydet", ek], bitince=sonra)
+
+    def parola_degistir(self, _):
+        parola = self.parola_sor(ETAP_ADMIN + " parolasını yaz. Parola değiştiyse yenisini gir.")
+        if parola is None:
+            return
+        yol = self.parola_kaydet(parola)
+        if yol is None:
+            self.bilgi("Parola kaydedildi", "Bu dosyaya kaydedildi. Tahtaya kurarken kurulu araca da taşınır.")
+            if os.path.isfile(KURULU_YOL) and BETIK != KURULU_YOL:
+                self.calistir(["--parola-kaydet"])
+        else:
+            self.calistir(["--parola-kaydet", "--parola-dosya=" + yol])
+
+    def kapanirken(self, _):
+        for g in self.temizlenecek:
+            try:
+                os.remove(g)
+            except OSError:
+                pass
+
+    # ---------------- Ortak ----------------
+    def tema_degistir(self, _):
+        koyu = not self.ayar.get_property("gtk-application-prefer-dark-theme")
+        self.ayar.set_property("gtk-application-prefer-dark-theme", koyu)
+        self.tema_btn.set_label("☀️ Gündüz" if koyu else "🌙 Gece")
+
+    def soru(self, baslik, metin):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                              buttons=Gtk.ButtonsType.YES_NO, text=baslik)
+        d.format_secondary_text(metin)
+        cevap = d.run()
+        d.destroy()
+        return cevap == Gtk.ResponseType.YES
+
+    def bilgi(self, baslik, metin):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
+                              buttons=Gtk.ButtonsType.OK, text=baslik)
+        d.format_secondary_text(metin)
+        d.run()
+        d.destroy()
+
+    def paylas(self, _):
+        self.listeleri_kaydet()  # kopya güncel listeleri taşısın
+        d = Gtk.FileChooserDialog(title="Betiği kopyalanacak klasörü seç (ör. USB bellek)", transient_for=self,
+                                  action=Gtk.FileChooserAction.SELECT_FOLDER)
+        d.add_buttons("Vazgeç", Gtk.ResponseType.CANCEL, "Kopyala", Gtk.ResponseType.OK)
+        if d.run() == Gtk.ResponseType.OK:
+            hedef = os.path.join(d.get_filename(), os.path.basename(BETIK))
+            try:
+                shutil.copy2(BETIK, hedef)
+                self.bilgi("Kopyalandı", hedef)
+            except Exception as e:
+                self.bilgi("Kopyalanamadı", str(e))
+        d.destroy()
+
+    def yaz(self, metin):
+        tampon = self.cikti.get_buffer()
+        tampon.insert(tampon.get_end_iter(), metin)
+        self.cikti.scroll_to_iter(tampon.get_end_iter(), 0, False, 0, 0)
+        return False
+
+    def dugmeler(self, acik):
+        for b in (self.kur_btn, self.sifirla_btn, self.fabrika_btn, self.geri_btn, self.parola_btn, self.kanal_kutu):
+            b.set_sensitive(acik)
+        if not acik:
+            self.guncelle_btn.set_sensitive(False)
+
+    def calistir(self, argumanlar, bitince=None, gecici=(), temizle=True):
+        if self.calisiyor:
+            return
+        self.calisiyor = True
+        self.dugmeler(False)
+        self.defter.set_current_page(0)
+        if temizle:
+            self.cikti.get_buffer().set_text("")
+
+        def is_parcacigi():
+            try:
+                p = subprocess.Popen(["bash", BETIK, *argumanlar], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                for satir in iter(p.stdout.readline, b""):
+                    GLib.idle_add(self.yaz, satir.decode("utf-8", "replace").replace("\r", ""))
+                kod = p.wait()
+            except Exception as e:
+                GLib.idle_add(self.yaz, "[HATA] %s\n" % e)
+                kod = 1
+            for g in gecici:
+                try:
+                    os.remove(g)
+                except OSError:
+                    pass
+            GLib.idle_add(self.bitti, kod, bitince)
+
+        threading.Thread(target=is_parcacigi, daemon=True).start()
+
+    def bitti(self, kod, bitince):
+        self.calisiyor = False
+        self.dugmeler(True)
+        if kod == 0:
+            self.yaz("\n✔ İşlem tamamlandı. Sonucu 'Durum' sekmesinden görebilirsin.\n")
+            if bitince:
+                bitince()
+        else:
+            self.yaz("\n✖ İşlem hata ile bitti (kod %d). Çıktıyı kontrol et.\n" % kod)
+        return False
+
+    def yeniden_baslat_sor(self):
+        if self.soru("Yeniden başlatılsın mı?", "Değişikliklerin tamamı tahta yeniden başlayınca uygulanır."):
+            subprocess.Popen(["systemctl", "reboot"])
+
+    def gecici_dosya(self, icerik):
+        fd, yol = tempfile.mkstemp(prefix="tahta-liste-", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(icerik + "\n")
+        os.chmod(yol, 0o644)
+        return yol
+
+    def kur(self, _):
+        imler, branslar, hatali = self.listeleri_kaydet()
+        if hatali and not self.soru("Hatalı yer imi satırları atlanacak",
+                                    "Şu satırlar 'Ad | https://...' biçiminde değil:\n\n" + "\n".join(hatali[:10]) +
+                                    "\n\nBunlar olmadan devam edilsin mi?"):
+            self.defter.set_current_page(1)
+            return
+        f_imler = self.gecici_dosya("\n".join(imler))
+        f_brans = self.gecici_dosya("\n".join(branslar))
+        secili = [k for k, cb in self.adim_kutulari.items() if cb.get_active()]
+        ad = tahta_adi_duzelt(self.tahta_adi.get_text())
+        try:
+            os.makedirs(os.path.dirname(SECIM_DOSYA), exist_ok=True)
+            with open(SECIM_DOSYA, "w", encoding="utf-8") as f:
+                d = {k: cb.get_active() for k, cb in self.adim_kutulari.items()}
+                d["tahta_adi"] = self.tahta_adi.get_text().strip()
+                json.dump(d, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+        if not secili and not ad:
+            self.bilgi("Hiçbir adım seçilmedi", "En az bir adım seç ya da tahta adı yaz.")
+            for g in (f_imler, f_brans):
+                os.remove(g)
+            return
+        arg = ["--kur", "--adimlar=" + ",".join(secili) if secili else "--adimlar=yok",
+               "--yer-imleri=" + f_imler, "--branslar=" + f_brans]
+        if ad:
+            arg.append("--tahta-adi=" + ad)
+        arg += ["ogretmen", self.anasayfa.get_text().strip() or "https://www.google.com"]
+        self.yetkili_calistir(arg, bitince=self.guncelleme_denetle, gecici=(f_imler, f_brans))
+
+    def sifirla(self, _):
+        if self.soru("Bu betiğin ayarları kaldırılsın mı?",
+                     "Tarayıcı ayarları ve otomatik giriş kaldırılır. " + KLASOR_ADI + " klasörüne dokunulmaz."):
+            self.yetkili_calistir(["--sifirla"], bitince=self.guncelleme_denetle)
+
+    def fabrika(self, _):
+        if self.soru("İlk açılış ayarlarına döndürülsün mü?",
+                     "Bu betiğin ayarları kaldırılır. Ayrıca tahta yeniden başlayınca etapadmin dışındaki "
+                     "tüm kullanıcıların görev çubuğu, masaüstü ve görünüm ayarları ilk haline döner.\n\n"
+                     "Dosyalar silinmez. Eski ayarlar her kullanıcının ev klasöründe "
+                     ".tahta-yedek-TARİH klasörüne taşınır."):
+            self.yetkili_calistir(["--fabrika"], bitince=self.yeniden_baslat_sor)
+
+
+p = Pencere()
+p.connect("destroy", Gtk.main_quit)
+p.show_all()
+Gtk.main()
+PY
+)"
+
+# Sağlık denetimi: güncellemede yeni sürüm kurulmadan önce çalıştırılır
+if [ "${1:-}" = "--saglik" ]; then
+  # python3 yoksa (ör. Windows'ta yayınlarken) bu denetim atlanır
+  if python3 -c '' >/dev/null 2>&1; then
+    python3 -c 'import ast, sys; ast.parse(sys.argv[1])' "$GUI_KOD" || { echo "[HATA] Arayüz kodu bozuk."; exit 1; }
+  fi
+  echo "$SURUM"
+  exit 0
+fi
+
+if [ "$#" -eq 0 ] && [ "$(id -u)" -ne 0 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } \
+   && command -v python3 >/dev/null 2>&1 && python3 -c 'import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk' 2>/dev/null; then
+  PAROLA_VAR=0
+  [ -n "$ETAP_PAROLA" ] && PAROLA_VAR=1
+  exec python3 -c "$GUI_KOD" "$(readlink -f "$0")" "$SURUM" "$YER_IMLERI" "$BRANSLAR" "$KLASOR_ADI" "$ANASAYFA_VARSAYILAN" \
+    "$PAROLA_VAR" "$ETAP_ADMIN" "$GUNCELLEME_ADRESLERI" "$KURULU_YOL" "$AYAR_DIZIN"
+fi
+
+# ---------- Yardımcılar ----------
+# Betikteki "# >>> AD >>>" ile "# <<< AD <<<" arasını değiştirir. İçerik 3. parametre.
+blok_yaz() {
+  BLOK_ICERIK="$3" python3 - "$1" "$2" <<'PY'
+import os, re, sys
+yol, ad = sys.argv[1:]
+with open(yol, encoding="utf-8") as f:
+    s = f.read()
+m = re.search(r"^# >>> %s >>>\n.*?^# <<< %s <<<$" % (ad, ad), s, re.S | re.M)
+if not m:
+    sys.exit("[HATA] %s içinde %s bölümü yok" % (yol, ad))
+yeni = s[:m.start()] + "# >>> %s >>>\n%s\n# <<< %s <<<" % (ad, os.environ["BLOK_ICERIK"], ad) + s[m.end():]
+with open(yol, "w", encoding="utf-8") as f:
+    f.write(yeni)
+PY
+}
+
+# Betikteki bir bölümün içeriğini yazar
+blok_oku() {
+  python3 - "$1" "$2" <<'PY'
+import re, sys
+yol, ad = sys.argv[1:]
+with open(yol, encoding="utf-8") as f:
+    s = f.read()
+m = re.search(r"^# >>> %s >>>\n(.*?)\n?^# <<< %s <<<$" % (ad, ad), s, re.S | re.M)
+if not m:
+    sys.exit(1)
+print(m.group(1))
+PY
+}
+
+# Parolayı bir betik dosyasının PAROLA bölümüne yazar (boş parola bölümü boşaltır)
+parola_blogu() {
+  local b64=""
+  [ -n "$2" ] && b64="$(printf '%s' "$2" | base64 -w0)"
+  blok_yaz "$1" PAROLA "ETAP_PAROLA_KAYIT='$b64'"
+}
+
+# Arayüz parolayı geçici bir dosyayla da verebilir (betik dosyasına yazılamıyorsa)
+for arg in "$@"; do
+  case "$arg" in
+    --parola-dosya=*)
+      f="${arg#*=}"
+      if [ -r "$f" ]; then ETAP_PAROLA="$(cat "$f")"; fi ;;
+  esac
+done
+
+# systemd'nin çalıştırdığı otomatik görevler zaten root'tur
+if [ "$(id -u)" -ne 0 ]; then
+  # 1) Bu hesapta sudo yetkisi varsa parolayı stdin'den ver, root olarak yeniden başlat
+  if [ -n "$ETAP_PAROLA" ] && printf '%s\n' "$ETAP_PAROLA" | sudo -S -p '' -v 2>/dev/null; then
+    printf '%s\n' "$ETAP_PAROLA" | sudo -S -p '' bash "$0" "$@"
+    exit $?
+  fi
+
+  # su ile geçilen yönetici hesabında da sudo olmadıysa burada dur
+  if [ -n "${TAHTA_SU:-}" ]; then
+    echo "[HATA] $(id -un) hesabında sudo alınamadı."
+    exit 1
+  fi
+
+  # 2) Sudo yetkisi yok (ör. ogretmen): su ile yönetici hesabına geç, orada sudo çalışır.
+  #    Önce ETAP_ADMIN, yoksa sudo/wheel/admin grubundaki hesaplar denenir.
+  if [ -n "$ETAP_PAROLA" ] && command -v python3 >/dev/null 2>&1; then
+    ADAYLAR=""
+    getent passwd "$ETAP_ADMIN" >/dev/null && ADAYLAR="$ETAP_ADMIN"
+    for g in sudo wheel admin; do
+      for u in $(getent group "$g" | cut -d: -f4 | tr ',' ' '); do
+        [ "$u" = "$(id -un)" ] && continue
+        case " $ADAYLAR " in *" $u "*) ;; *) ADAYLAR="$ADAYLAR $u" ;; esac
+      done
+    done
+    GECICI="$(mktemp /tmp/tahta-kurulum.XXXXXX.sh)"
+    cp "$0" "$GECICI" && chmod 755 "$GECICI"
+    # Parola geçici dosyadan geldiyse yönetici hesabındaki kopya da bilsin
+    [ -n "$ETAP_PAROLA" ] && parola_blogu "$GECICI" "$ETAP_PAROLA"
+    for ADMIN in $ADAYLAR; do
+      echo "[BİLGİ] Yönetici yetkisi $ADMIN hesabıyla alınıyor..."
+      python3 - "$ADMIN" "$ETAP_PAROLA" "$GECICI" "$@" <<'PY'
+import os, pty, shlex, sys
+
+admin, parola, betik, *arglar = sys.argv[1:]
+komut = "TAHTA_SU=1 bash " + " ".join(shlex.quote(a) for a in [betik, *arglar])
+os.environ["LC_ALL"] = "C"
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("su", ["su", "-", admin, "-c", komut])
+
+gonderildi = False
+tampon = b""
+gosterildi = 0
+while True:
+    try:
+        veri = os.read(fd, 4096)
+    except OSError:
+        break
+    if not veri:
+        break
+    tampon += veri
+    if not gonderildi and b"assword" in tampon:
+        os.write(fd, (parola + "\n").encode())
+        gonderildi = True
+        gosterildi = len(tampon)  # parola sorusunu ekrana basma
+        continue
+    if gonderildi:
+        sys.stdout.buffer.write(tampon[gosterildi:])
+        sys.stdout.buffer.flush()
+        gosterildi = len(tampon)
+
+_, durum = os.waitpid(pid, 0)
+kod = os.WEXITSTATUS(durum)
+# Parola yanlış ya da hesap yoksa 77 dön: sıradaki hesap denensin
+if b"Authentication failure" in tampon or b"does not exist" in tampon:
+    kod = 77
+sys.exit(kod)
+PY
+      SONUC=$?
+      if [ "$SONUC" -ne 77 ]; then
+        rm -f "$GECICI"
+        exit $SONUC
+      fi
+      echo "[BİLGİ] $ADMIN hesabına bu parolayla girilemedi."
+    done
+    rm -f "$GECICI"
+  fi
+
+  # 3) Kayıtlı parola işe yaramadı: yönetici parolasını pencereyle sor
+  if { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v pkexec >/dev/null 2>&1; then
+    echo "[BİLGİ] Kayıtlı parola çalışmadı. Açılan pencereye yönetici parolasını yaz."
+    pkexec bash "$(readlink -f "$0")" "$@"
+    exit $?
+  fi
+
+  # 4) Terminalden çalışıyorsa sudo parolayı kendisi sorsun
+  if [ -t 0 ]; then
+    echo "[BİLGİ] Kayıtlı parola çalışmadı. Yönetici parolasını yaz."
+    sudo bash "$0" "$@"
+    exit $?
+  fi
+
+  echo "[HATA] Yönetici yetkisi alınamadı. Arayüzü açıp yönetici parolasını gir."
+  exit 1
+fi
+
+# ---------- Parametreler ----------
+MOD="kur"
+GUNCELLE=1
+# Kurulum adımları. Arayüzde her biri ayrı seçilir.
+ADIMLAR="guncelle chrome firefox varsayilan giris klasor temizlik saat kayit oto"
+TAHTA_ADI=""
+KANAL=""
+OTO=0
+ASIL_YOL=""
+KONUMSAL=()
+for arg in "$@"; do
+  case "$arg" in
+    --kur) MOD="kur" ;;
+    --sifirla) MOD="sifirla" ;;
+    --fabrika) MOD="fabrika" ;;
+    --guncelle) MOD="guncelle" ;;
+    --guncelle-oto) MOD="guncelle"; OTO=1 ;;
+    --oto-uygula) MOD="oto-uygula" ;;
+    --geri-al) MOD="geri-al" ;;
+    --kanal=*) MOD="kanal"; KANAL="${arg#*=}" ;;
+    --parola-kaydet) MOD="parola" ;;
+    --parola-dosya=*) ;;  # yukarıda okundu
+    --asil-yol=*) ASIL_YOL="${arg#*=}" ;;
+    --guncellemesiz) GUNCELLE=0 ;;
+    --adimlar=*) ADIMLAR="$(printf '%s' "${arg#*=}" | tr ',' ' ')" ;;
+    --tahta-adi=*) TAHTA_ADI="${arg#*=}" ;;
+    --yer-imleri=*)
+      f="${arg#*=}"
+      if [ -r "$f" ]; then YER_IMLERI="$(cat "$f")"; else echo "[UYARI] Okunamadı: $f, varsayılan yer imleri kullanılıyor."; fi ;;
+    --branslar=*)
+      f="${arg#*=}"
+      if [ -r "$f" ]; then BRANSLAR="$(cat "$f")"; else echo "[UYARI] Okunamadı: $f, varsayılan branşlar kullanılıyor."; fi ;;
+    *) KONUMSAL+=("$arg") ;;
+  esac
+done
+# Yer imi listesini temizle: yalnızca "Ad|http(s)://..." biçimindeki satırlar kalır
+YER_IMLERI="$(printf '%s\n' "$YER_IMLERI" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]]*|[[:space:]]*/|/' | grep -E '^[^|]+\|https?://' || true)"
+KULLANICI="${KONUMSAL[0]:-ogretmen}"
+ANASAYFA="${KONUMSAL[1]:-$ANASAYFA_VARSAYILAN}"
+if [ "$GUNCELLE" -eq 0 ]; then
+  ADIMLAR=" $ADIMLAR "
+  ADIMLAR="${ADIMLAR// guncelle / }"
+fi
+adim() {
+  case " $ADIMLAR " in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+# uBlock Origin Lite (MV3). Eski uBlock Origin güncel Chrome'da çalışmıyor.
+UBLOCK_ID="ddkjiahejlhfcafbddmgiahcphecmpfh"
+GUNCELLEME_URL="https://clients2.google.com/service/update2/crx"
+
+CHROME_DIZINLERI="/etc/opt/chrome/policies/managed /etc/chromium/policies/managed"
+CHROME_DOSYA="tahta-ayar.json"
+FIREFOX_DOSYALARI="/etc/firefox/policies/policies.json /usr/lib/firefox-esr/distribution/policies.json /usr/lib/firefox/distribution/policies.json"
+GDM_CONF="/etc/gdm3/daemon.conf"
+LIGHTDM_CONF="/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf"
+LIGHTDM_ANA="/etc/lightdm/lightdm.conf"
+# 1.3 sürümünün dosyaları (artık kurulmuyor, sıfırlamada temizlenir)
+EKRAN_BETIK="/usr/local/bin/tahta-ekran-acik"
+EKRAN_AUTOSTART="/etc/xdg/autostart/tahta-ekran-acik.desktop"
+KAPANIS_CRON="/etc/cron.d/tahta-kapanis"
+# İlk açılış ayarlarına dönüş (açılışta, giriş ekranından önce bir kez çalışır)
+FABRIKA_ISARET="/var/lib/tahta-kurulum/fabrika"
+FABRIKA_BETIK="/usr/local/sbin/tahta-fabrika-uygula"
+FABRIKA_SERVIS="/etc/systemd/system/tahta-fabrika.service"
+DURUM_DIZIN="/var/lib/tahta-kurulum"
+MIMEAPPS_SISTEM="/etc/xdg/mimeapps.list"
+KAYIT_DOSYA="/var/log/tahta-kurulum.log"
+# Kendini güncelleme
+GUNCELLE_SERVIS="/etc/systemd/system/tahta-ayar-guncelle.service"
+GUNCELLE_ZAMAN="/etc/systemd/system/tahta-ayar-guncelle.timer"
+UYGULA_SERVIS="/etc/systemd/system/tahta-ayar-uygula.service"
+BEKLEYEN_AYAR="$DURUM_DIZIN/bekleyen-ayar"
+SON_GUNCELLEME="$DURUM_DIZIN/son-guncelleme"
+ATLANAN_SURUM="$DURUM_DIZIN/atlanan-surum"
+# Otomatik uygulanabilecek ayar grupları (sistem güncellemesi ve sıfırlama asla otomatik olmaz)
+OTO_IZINLI="chrome firefox varsayilan giris klasor temizlik saat"
+
+# Kayıt dosyası: sıfırlamalar her zaman, kurulum "kayit" adımı seçiliyse yazılır
+if { [ "$MOD" != "kur" ] && [ "$MOD" != "oto-uygula" ]; } || adim kayit; then
+  { echo; echo "===== $(date '+%d.%m.%Y %H:%M:%S') | sürüm $SURUM | $MOD | adımlar: $ADIMLAR | tahta: $(hostname) ====="; } >> "$KAYIT_DOSYA" 2>/dev/null
+  exec > >(tee -a "$KAYIT_DOSYA") 2>&1
+fi
+
+# Değiştirmeden önce dosyayı yedekle. Dosya yoksa "biz oluşturduk" işareti bırak.
+yedekle() {
+  local f="$1"
+  [ -e "$f.tahta-yedek" ] || [ -e "$f.tahta-yok" ] && return 0
+  if [ -f "$f" ]; then
+    cp -p "$f" "$f.tahta-yedek"
+  else
+    mkdir -p "$(dirname "$f")"
+    touch "$f.tahta-yok"
+  fi
+}
+
+# Yedeği geri koy. Dosyayı biz oluşturduysak sil. Betik hiç dokunmadıysa ellemez.
+geri_yukle() {
+  local f="$1"
+  if [ -f "$f.tahta-yedek" ]; then
+    mv -f "$f.tahta-yedek" "$f"
+    echo "[OK] Geri yüklendi: $f"
+  elif [ -e "$f.tahta-yok" ]; then
+    rm -f "$f" "$f.tahta-yok"
+    echo "[OK] Silindi: $f"
+  fi
+}
+
+# ================= KENDİNİ GÜNCELLEME =================
+# $1 sürümü $2'den yeni mi (1.10 > 1.9)
+surum_yeni_mi() {
+  python3 - "$1" "$2" <<'PY' 2>/dev/null
+import sys
+t = lambda v: tuple(int(x) for x in v.strip().split("."))
+sys.exit(0 if t(sys.argv[1]) > t(sys.argv[2]) else 1)
+PY
+}
+
+# $1 göreli yol (ör. surum.json), $2 hedef dosya. Adresler sırayla denenir.
+indir() {
+  local a
+  for a in $GUNCELLEME_ADRESLERI; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --max-time 30 -o "$2" "$a/$1" 2>/dev/null && return 0
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -T 30 -O "$2" "$a/$1" 2>/dev/null && return 0
+    else
+      python3 - "$a/$1" "$2" <<'PY' 2>/dev/null && return 0
+import sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=30) as r, open(sys.argv[2], "wb") as f:
+    f.write(r.read())
+PY
+    fi
+  done
+  return 1
+}
+
+# $1 dosyası $2 imzasıyla doğrulanıyor mu (ed25519, açık anahtar bu betikte)
+imza_dogrula() {
+  if [ -z "$ACIK_ANAHTAR" ]; then
+    echo "[HATA] Bu betikte imza anahtarı yok, güncelleme kurulamaz."
+    return 1
+  fi
+  command -v openssl >/dev/null 2>&1 || { echo "[HATA] openssl bulunamadı."; return 1; }
+  local pem sonuc
+  pem="$(mktemp)"
+  printf '%s\n' "$ACIK_ANAHTAR" > "$pem"
+  openssl pkeyutl -verify -pubin -inkey "$pem" -rawin -in "$1" -sigfile "$2" >/dev/null 2>&1
+  sonuc=$?
+  rm -f "$pem"
+  return $sonuc
+}
+
+# JSON dosyasından bir alan okur. Liste boşlukla birleşir, true "evet" olur.
+json_al() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    v = json.load(f).get(sys.argv[2], "")
+if isinstance(v, bool):
+    v = "evet" if v else ""
+elif isinstance(v, list):
+    v = " ".join(str(x) for x in v)
+print(v)
+PY
+}
+
+# Kabuk için tek tırnaklı metin
+tirnak() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# Geçerli listelerden LISTELER bölümünün içeriği
+liste_blogu() {
+  printf '%s\n%s\n%s\n\n%s\n%s' \
+    "ANASAYFA_VARSAYILAN=$(tirnak "$ANASAYFA")" \
+    "# Yer imi çubuğuna eklenecek siteler (Ad|Adres)" \
+    "YER_IMLERI=$(tirnak "$YER_IMLERI")" \
+    "# Masaüstü \"$KLASOR_ADI\" içindeki branş klasörleri" \
+    "BRANSLAR=$(tirnak "$BRANSLAR")"
+}
+
+if [ "$MOD" = "guncelle" ]; then
+  echo "== Tahta Ayar $SURUM · güncelleme denetimi =="
+  # Tahtaya kurulu araç varsa o güncellenir, yoksa çalışan dosyanın kendisi
+  HEDEF="$KURULU_YOL"
+  [ -f "$HEDEF" ] || HEDEF="${ASIL_YOL:-$(readlink -f "$0")}"
+  MEVCUT="$(bash "$HEDEF" --saglik 2>/dev/null | tail -1)"
+  [ -n "$MEVCUT" ] || MEVCUT="0"
+  KANAL="$(cat "$AYAR_DIZIN/kanal" 2>/dev/null || true)"
+  [ "$KANAL" = "deneme" ] || KANAL="kararli"
+  JSON="surum.json"
+  [ "$KANAL" = "deneme" ] && JSON="deneme.json"
+
+  T="$(mktemp -d)"
+  trap 'rm -rf "$T"' EXIT
+  if ! indir "$JSON" "$T/s.json" || ! indir "$JSON.sig" "$T/s.json.sig"; then
+    echo "[UYARI] Sürüm bilgisi alınamadı (internet yok ya da adres engelli)."
+    exit 3
+  fi
+  if ! imza_dogrula "$T/s.json" "$T/s.json.sig"; then
+    echo "[HATA] Sürüm dosyasının imzası geçersiz. Güncelleme yapılmadı."
+    exit 1
+  fi
+  YENI="$(json_al "$T/s.json" surum)"
+  DOSYA="$(json_al "$T/s.json" dosya)"
+  OTOMATIK="$(json_al "$T/s.json" otomatik)"
+  DURDUR="$(json_al "$T/s.json" durdur)"
+  NOTU="$(json_al "$T/s.json" not)"
+  echo "[BİLGİ] Kanal: $KANAL | kurulu: $MEVCUT | yayında: $YENI"
+
+  if [ -n "$DURDUR" ]; then
+    echo "[BİLGİ] Güncellemeler yayıncı tarafından durduruldu."
+    exit 0
+  fi
+  if ! surum_yeni_mi "$YENI" "$MEVCUT"; then
+    echo "[OK] Araç güncel."
+    exit 0
+  fi
+  # Elle geri alınan sürüm otomatik olarak yeniden kurulmaz
+  if [ "$OTO" -eq 1 ] && [ "$(cat "$ATLANAN_SURUM" 2>/dev/null)" = "$YENI" ]; then
+    echo "[BİLGİ] $YENI daha önce geri alındı, otomatik kurulmuyor."
+    exit 0
+  fi
+  case "$DOSYA" in
+    surumler/tahta-kurulum-[0-9]*.sh) ;;
+    *) echo "[HATA] Geçersiz dosya adı: $DOSYA"; exit 1 ;;
+  esac
+  if ! indir "$DOSYA" "$T/yeni.sh" || ! indir "$DOSYA.sig" "$T/yeni.sh.sig"; then
+    echo "[UYARI] Yeni sürüm indirilemedi."
+    exit 3
+  fi
+  if ! imza_dogrula "$T/yeni.sh" "$T/yeni.sh.sig"; then
+    echo "[HATA] Yeni sürümün imzası geçersiz. Kurulmadı."
+    exit 1
+  fi
+  if ! bash -n "$T/yeni.sh" || [ "$(bash "$T/yeni.sh" --saglik 2>/dev/null | tail -1)" != "$YENI" ]; then
+    echo "[HATA] Yeni sürüm sağlık denetiminden geçemedi. Kurulmadı."
+    exit 1
+  fi
+
+  # Bu tahtaya ait bilgiler yeni sürüme taşınır: parola ve (yayıncı istemediyse) listeler
+  ESKI_PAROLA="$(blok_oku "$HEDEF" PAROLA 2>/dev/null || true)"
+  if [ -n "$ETAP_PAROLA" ]; then
+    parola_blogu "$T/yeni.sh" "$ETAP_PAROLA"
+  elif [ -n "$ESKI_PAROLA" ]; then
+    blok_yaz "$T/yeni.sh" PAROLA "$ESKI_PAROLA"
+  fi
+  case " $OTOMATIK " in
+    *" listeler "*) echo "[BİLGİ] Listeler (ana sayfa, yer imleri, branşlar) yeni sürümden alındı." ;;
+    *)
+      L="$(blok_oku "$HEDEF" LISTELER 2>/dev/null || true)"
+      [ -n "$L" ] && blok_yaz "$T/yeni.sh" LISTELER "$L" ;;
+  esac
+  if ! bash -n "$T/yeni.sh" || [ "$(bash "$T/yeni.sh" --saglik 2>/dev/null | tail -1)" != "$YENI" ]; then
+    echo "[HATA] Yerel bilgiler taşınırken betik bozuldu. Kurulmadı."
+    exit 1
+  fi
+
+  # Eski sürüm .yedek olarak kalır, yeni dosya tek adımda yerine geçer
+  if [ -f "$HEDEF" ]; then
+    cp -p "$HEDEF" "$HEDEF.yedek"
+    cp "$T/yeni.sh" "$HEDEF.yeni"
+    chown --reference="$HEDEF" "$HEDEF.yeni" 2>/dev/null
+    chmod --reference="$HEDEF" "$HEDEF.yeni" 2>/dev/null
+  else
+    cp "$T/yeni.sh" "$HEDEF.yeni"
+    chmod 755 "$HEDEF.yeni"
+  fi
+  mv -f "$HEDEF.yeni" "$HEDEF"
+  mkdir -p "$DURUM_DIZIN"
+  echo "$YENI · $(date '+%d.%m.%Y %H:%M')" > "$SON_GUNCELLEME"
+  rm -f "$ATLANAN_SURUM"
+  echo "[OK] $MEVCUT -> $YENI kuruldu: $HEDEF"
+  [ -n "$NOTU" ] && echo "[BİLGİ] Bu sürümde: $NOTU"
+
+  # Yayıncının seçtiği ayarlar tahta açılırken, giriş ekranından önce uygulanır
+  if [ "$HEDEF" = "$KURULU_YOL" ]; then
+    case " $OTOMATIK " in *" listeler "*) OTOMATIK="$OTOMATIK chrome firefox klasor" ;; esac
+    SECILEN=""
+    for a in $OTO_IZINLI; do
+      case " $OTOMATIK " in *" $a "*) SECILEN="$SECILEN $a" ;; esac
+    done
+    if [ -n "$SECILEN" ]; then
+      echo "$SECILEN" > "$BEKLEYEN_AYAR"
+      echo "[BİLGİ] Tahta yeniden açılınca uygulanacak ayarlar:$SECILEN"
+    fi
+  fi
+  exit 0
+fi
+
+if [ "$MOD" = "oto-uygula" ]; then
+  [ -f "$BEKLEYEN_AYAR" ] || exit 0
+  SECILEN="$(cat "$BEKLEYEN_AYAR")"
+  # İşaret önce silinir: bir hata açılışı her seferinde tekrarlatmasın
+  rm -f "$BEKLEYEN_AYAR"
+  A=""
+  for a in $SECILEN; do
+    case " $OTO_IZINLI " in *" $a "*) A="$A,$a" ;; esac
+  done
+  [ -n "$A" ] || exit 0
+  exec bash "$KURULU_YOL" --kur --adimlar="${A#,},kayit"
+fi
+
+if [ "$MOD" = "geri-al" ]; then
+  if [ ! -f "$KURULU_YOL.yedek" ]; then
+    echo "[HATA] Önceki sürüm yok ($KURULU_YOL.yedek bulunamadı)."
+    exit 1
+  fi
+  SIMDIKI="$(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
+  mv -f "$KURULU_YOL" "$KURULU_YOL.iptal"
+  mv -f "$KURULU_YOL.yedek" "$KURULU_YOL"
+  mv -f "$KURULU_YOL.iptal" "$KURULU_YOL.yedek"
+  mkdir -p "$DURUM_DIZIN"
+  [ -n "$SIMDIKI" ] && echo "$SIMDIKI" > "$ATLANAN_SURUM"
+  echo "[OK] Önceki sürüme dönüldü: $(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
+  [ -n "$SIMDIKI" ] && echo "[BİLGİ] $SIMDIKI otomatik olarak yeniden kurulmayacak. Daha yeni bir sürüm çıkınca güncelleme sürer."
+  exit 0
+fi
+
+if [ "$MOD" = "kanal" ]; then
+  case "$KANAL" in
+    deneme|kararli)
+      mkdir -p "$AYAR_DIZIN"
+      echo "$KANAL" > "$AYAR_DIZIN/kanal"
+      echo "[OK] Güncelleme kanalı: $KANAL" ;;
+    *) echo "[HATA] Kanal 'deneme' ya da 'kararli' olmalı."; exit 1 ;;
+  esac
+  exit 0
+fi
+
+if [ "$MOD" = "parola" ]; then
+  # Buraya gelindiyse parola yetki almaya yetti, yani doğru
+  if [ -z "$ETAP_PAROLA" ]; then
+    echo "[HATA] Parola verilmedi."
+    exit 1
+  fi
+  if [ -f "$KURULU_YOL" ]; then
+    parola_blogu "$KURULU_YOL" "$ETAP_PAROLA" && echo "[OK] Parola tahtaya kurulu araca kaydedildi."
+  else
+    echo "[BİLGİ] Araç tahtaya kurulu değil, parola yalnızca arayüzün dosyasında."
+  fi
+  exit 0
+fi
+
+# ================= SIFIRLA / FABRİKA =================
+if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
+  echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
+  echo "== Bu betiğin ayarları geri alınıyor =="
+  for d in $CHROME_DIZINLERI; do
+    if [ -f "$d/$CHROME_DOSYA" ]; then
+      rm -f "$d/$CHROME_DOSYA"
+      echo "[OK] Silindi: $d/$CHROME_DOSYA"
+    fi
+  done
+  for f in $FIREFOX_DOSYALARI; do
+    geri_yukle "$f"
+  done
+  geri_yukle "$GDM_CONF"
+  geri_yukle "$LIGHTDM_ANA"
+  for f in "$LIGHTDM_CONF" "$EKRAN_BETIK" "$EKRAN_AUTOSTART" "$KAPANIS_CRON"; do
+    if [ -f "$f" ]; then
+      rm -f "$f"
+      echo "[OK] Silindi: $f"
+    fi
+  done
+  # Varsayılan tarayıcı
+  geri_yukle "$MIMEAPPS_SISTEM"
+  getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
+    [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -n "$ev" ] && [ "$ev" != "/" ] || continue
+    if [ -f "$ev/.config/mimeapps.list.tahta-yedek" ]; then
+      geri_yukle "$ev/.config/mimeapps.list"
+      chown "$ad": "$ev/.config/mimeapps.list" 2>/dev/null
+    fi
+  done
+  for alt in x-www-browser gnome-www-browser; do
+    if [ -f "$DURUM_DIZIN/$alt" ]; then
+      eski="$(cat "$DURUM_DIZIN/$alt")"
+      update-alternatives --set "$alt" "$eski" >/dev/null 2>&1 || update-alternatives --auto "$alt" >/dev/null 2>&1
+      rm -f "$DURUM_DIZIN/$alt"
+      echo "[OK] $alt eski haline döndü."
+    fi
+  done
+  # Tahta adı
+  if [ -f "$DURUM_DIZIN/eski-ad" ]; then
+    eski="$(cat "$DURUM_DIZIN/eski-ad")"
+    if command -v hostnamectl >/dev/null 2>&1; then hostnamectl set-hostname "$eski"; else echo "$eski" > /etc/hostname; hostname "$eski"; fi
+    geri_yukle /etc/hosts
+    rm -f "$DURUM_DIZIN/eski-ad"
+    echo "[OK] Tahta adı eski haline döndü: $eski"
+  fi
+  # Tahtaya kurulu araç ve otomatik güncelleme
+  if [ -f "$GUNCELLE_ZAMAN" ] || [ -f "$UYGULA_SERVIS" ] || [ -f "$KURULU_YOL" ]; then
+    systemctl disable --now tahta-ayar-guncelle.timer >/dev/null 2>&1
+    systemctl disable tahta-ayar-uygula.service >/dev/null 2>&1
+    rm -f "$GUNCELLE_SERVIS" "$GUNCELLE_ZAMAN" "$UYGULA_SERVIS" "$KURULU_YOL" "$KURULU_YOL.yedek" \
+          "$BEKLEYEN_AYAR" "$SON_GUNCELLEME" "$ATLANAN_SURUM" "$AYAR_DIZIN/kanal"
+    EV_ADMIN="$(getent passwd "$ETAP_ADMIN" | cut -d: -f6)"
+    [ -n "$EV_ADMIN" ] && rm -f "$EV_ADMIN/.local/share/applications/tahta-ayar.desktop"
+    systemctl daemon-reload
+    echo "[OK] Tahtaya kurulu araç ve otomatik güncelleme kaldırıldı."
+  fi
+  echo "[OK] Otomatik giriş, tarayıcı ayarları ve tahta adı geri alındı."
+
+  if [ "$MOD" = "fabrika" ]; then
+    echo
+    echo "== Masaüstü ayarlarının ilk haline dönüşü hazırlanıyor =="
+    # Oturum açıkken ayar dosyaları tekrar yazılabildiği için işlem
+    # bir sonraki açılışta, giriş ekranından önce yapılır.
+    cat > "$FABRIKA_BETIK" <<EOF
+#!/bin/bash
+# Tahta kurulum betiği: kullanıcı masaüstü ayarlarını ilk haline döndürür (tek seferlik)
+[ -f "$FABRIKA_ISARET" ] || exit 0
+TARIH="\$(date +%Y%m%d-%H%M)"
+getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
+  [ "\$uid" -ge 1000 ] && [ "\$uid" -lt 60000 ] || continue
+  [ "\$ad" = "$ETAP_ADMIN" ] && continue
+  [ -d "\$ev" ] || continue
+  Y="\$ev/.tahta-yedek-\$TARIH"
+  # Görev çubuğu, masaüstü ve görünüm ayarları (GNOME/Cinnamon/MATE dconf, XFCE, Plank)
+  for p in .config/dconf .config/xfce4 .config/cinnamon .cinnamon .config/plank .config/mate; do
+    if [ -e "\$ev/\$p" ]; then
+      mkdir -p "\$Y/\$(dirname "\$p")"
+      mv "\$ev/\$p" "\$Y/\$p"
+    fi
+  done
+  [ -d "\$Y" ] && chown -R "\$ad": "\$Y"
+done
+rm -f "$FABRIKA_ISARET"
+systemctl disable tahta-fabrika.service >/dev/null 2>&1
+rm -f "$FABRIKA_SERVIS" "$FABRIKA_BETIK"
+exit 0
+EOF
+    chmod 755 "$FABRIKA_BETIK"
+    cat > "$FABRIKA_SERVIS" <<EOF
+[Unit]
+Description=Tahta masaustu ayarlarini ilk haline dondur
+Before=display-manager.service
+ConditionPathExists=$FABRIKA_ISARET
+
+[Service]
+Type=oneshot
+ExecStart=$FABRIKA_BETIK
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    mkdir -p "$(dirname "$FABRIKA_ISARET")"
+    touch "$FABRIKA_ISARET"
+    systemctl daemon-reload
+    if systemctl enable tahta-fabrika.service >/dev/null 2>&1; then
+      echo "[OK] Tahta yeniden başlayınca $ETAP_ADMIN dışındaki kullanıcıların"
+      echo "     görev çubuğu, masaüstü ve görünüm ayarları ilk haline dönecek."
+      echo "     Eski ayarlar her kullanıcının ev klasöründe .tahta-yedek-TARİH içine taşınır."
+    else
+      echo "[HATA] Açılış servisi etkinleştirilemedi."
+      exit 1
+    fi
+  fi
+
+  echo
+  echo "Sistem güncellemeleri geri alınmaz."
+  echo "\"$KLASOR_ADI\" klasörüne dokunulmadı (içinde öğretmen dosyaları olabilir)."
+  echo "Tahtayı yeniden başlat."
+  exit 0
+fi
+
+# ================= KUR =================
+echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
+echo "== Kurulum | Kullanıcı: $KULLANICI | Ana sayfa: $ANASAYFA =="
+
+command -v python3 >/dev/null 2>&1 || { echo "[HATA] python3 bulunamadı."; exit 1; }
+
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+  echo "[BİLGİ] Sistem: ${PRETTY_NAME:-bilinmiyor}"
+fi
+
+# ---------- 0) Sistem güncellemesi ----------
+if adim guncelle; then
+  echo "[...] Sistem güncelleniyor, birkaç dakika sürebilir..."
+  export DEBIAN_FRONTEND=noninteractive
+  APT_SEC=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  if apt-get update -qq; then
+    if ! apt-get "${APT_SEC[@]}" upgrade; then
+      echo "[UYARI] Güncelleme hata verdi, onarılıyor (apt install -f, dpkg --configure -a)..."
+      apt-get "${APT_SEC[@]}" install -f
+      dpkg --configure -a
+      apt-get "${APT_SEC[@]}" upgrade || echo "[UYARI] Güncelleme yine başarısız, diğer ayarlara devam ediliyor."
+    fi
+    echo "[OK] Sistem güncellemesi bitti."
+  else
+    echo "[UYARI] Paket listesi alınamadı (internet yok?). Güncelleme atlandı."
+  fi
+else
+  echo "[ATLANDI] Sistem güncellemesi"
+fi
+
+# ---------- 1) Chrome / Chromium politikası ----------
+chrome_politika_yaz() {
+  local dizin="$1"
+  mkdir -p "$dizin"
+  python3 - "$dizin/$CHROME_DOSYA" "$ANASAYFA" "$UBLOCK_ID;$GUNCELLEME_URL" "$YER_IMLERI" <<'PY'
+import json, sys
+yol, anasayfa, eklenti, yer_imleri = sys.argv[1:]
+imler = [{"toplevel_name": "MEB"}]
+for satir in yer_imleri.strip().splitlines():
+    ad, url = satir.split("|", 1)
+    imler.append({"name": ad, "url": url})
+politika = {
+    "ExtensionInstallForcelist": [eklenti],
+    "ShowHomeButton": True,
+    "HomepageIsNewTabPage": False,
+    "HomepageLocation": anasayfa,
+    "RestoreOnStartup": 4,
+    "RestoreOnStartupURLs": [anasayfa],
+    "BookmarkBarEnabled": True,
+    "ManagedBookmarks": imler,
+}
+with open(yol, "w", encoding="utf-8") as f:
+    json.dump(politika, f, ensure_ascii=False, indent=2)
+PY
+  chmod 644 "$dizin/$CHROME_DOSYA"
+  echo "[OK] Chrome politikası: $dizin/$CHROME_DOSYA"
+}
+
+if adim chrome; then
+BULUNDU=0
+if [ -d /opt/google/chrome ] || command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1; then
+  chrome_politika_yaz /etc/opt/chrome/policies/managed
+  BULUNDU=1
+fi
+if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
+  chrome_politika_yaz /etc/chromium/policies/managed
+  BULUNDU=1
+fi
+if [ "$BULUNDU" -eq 0 ]; then
+  echo "[BİLGİ] Chrome/Chromium bulunamadı, atlandı."
+fi
+else
+  echo "[ATLANDI] Chrome ayarları"
+fi
+
+# ---------- 2) Firefox politikası ----------
+# Var olan policies.json silinmez: yedeklenir, bizim ayarlar içine eklenir.
+firefox_politika_yaz() {
+  local yol="$1"
+  yedekle "$yol"
+  python3 - "$yol" "$ANASAYFA" "$YER_IMLERI" <<'PY'
+import json, os, sys
+yol, anasayfa, yer_imleri = sys.argv[1:]
+veri = {}
+if os.path.isfile(yol):
+    try:
+        with open(yol, encoding="utf-8") as f:
+            veri = json.load(f)
+    except Exception:
+        veri = {}
+p = veri.setdefault("policies", {})
+p.setdefault("ExtensionSettings", {})["uBlock0@raymondhill.net"] = {
+    "installation_mode": "force_installed",
+    "install_url": "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
+}
+p["Homepage"] = {"URL": anasayfa, "Locked": False, "StartPage": "homepage"}
+p["ShowHomeButton"] = True
+p["DisplayBookmarksToolbar"] = "always"
+mevcut = [b for b in p.get("Bookmarks", []) if b.get("Folder") != "MEB"]
+for satir in yer_imleri.strip().splitlines():
+    ad, url = satir.split("|", 1)
+    mevcut.append({"Title": ad, "URL": url, "Placement": "toolbar", "Folder": "MEB"})
+p["Bookmarks"] = mevcut
+with open(yol, "w", encoding="utf-8") as f:
+    json.dump(veri, f, ensure_ascii=False, indent=2)
+PY
+  chmod 644 "$yol"
+  echo "[OK] Firefox politikası: $yol"
+}
+
+if ! adim firefox; then
+  echo "[ATLANDI] Firefox ayarları"
+elif command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1; then
+  firefox_politika_yaz /etc/firefox/policies/policies.json
+  for d in /usr/lib/firefox-esr/distribution /usr/lib/firefox/distribution; do
+    if [ -d "$(dirname "$d")" ] && [ ! -L "$d" ]; then
+      firefox_politika_yaz "$d/policies.json"
+    fi
+  done
+else
+  echo "[BİLGİ] Firefox bulunamadı, atlandı."
+fi
+
+# ---------- 3) Otomatik oturum açma ----------
+# ETAP 23 LightDM kullanıyor. GDM yalnızca yedek olarak denenir.
+if ! adim giris; then
+  echo "[ATLANDI] Otomatik giriş"
+elif ! getent passwd "$KULLANICI" >/dev/null; then
+  # Var olmayan kullanıcıya otomatik giriş açılırsa giriş ekranı bozulabilir
+  echo "[UYARI] $KULLANICI kullanıcısı yok, otomatik giriş ayarlanmadı."
+elif [ -d /etc/lightdm ] || command -v lightdm >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$LIGHTDM_CONF")"
+  cat > "$LIGHTDM_CONF" <<EOF
+[Seat:*]
+autologin-user=${KULLANICI}
+autologin-user-timeout=0
+EOF
+  # Ana lightdm.conf, conf.d dosyalarından sonra okunur ve onları ezer.
+  # İçinde etkin bir autologin-user satırı varsa yorum satırına çevrilir (yedekli).
+  if [ -f "$LIGHTDM_ANA" ] && grep -qE '^\s*autologin-user(-timeout)?\s*=' "$LIGHTDM_ANA"; then
+    yedekle "$LIGHTDM_ANA"
+    sed -i -E 's/^(\s*autologin-user(-timeout)?\s*=)/#\1/' "$LIGHTDM_ANA"
+    echo "[OK] $LIGHTDM_ANA içindeki eski autologin satırları kapatıldı."
+  fi
+  # Bazı dağıtımlarda otomatik giriş için kullanıcı 'autologin' grubunda olmalı
+  if getent group autologin >/dev/null; then
+    usermod -aG autologin "$KULLANICI" 2>/dev/null
+  fi
+  echo "[OK] LightDM otomatik giriş: $KULLANICI"
+elif [ -f "$GDM_CONF" ] || command -v gdm3 >/dev/null 2>&1; then
+  yedekle "$GDM_CONF"
+  [ -f "$GDM_CONF" ] || printf '[daemon]\n' > "$GDM_CONF"
+  sed -i '/^#\?\s*AutomaticLoginEnable\s*=/d;/^#\?\s*AutomaticLogin\s*=/d' "$GDM_CONF"
+  grep -q '^\[daemon\]' "$GDM_CONF" || printf '[daemon]\n' >> "$GDM_CONF"
+  sed -i "/^\[daemon\]/a AutomaticLoginEnable=true\nAutomaticLogin=${KULLANICI}" "$GDM_CONF"
+  echo "[OK] GDM otomatik giriş: $KULLANICI"
+else
+  echo "[UYARI] GDM3 ya da LightDM bulunamadı, otomatik giriş ayarlanmadı."
+fi
+
+# ---------- 4) Masaüstü "Öğretmen Dosyaları" ----------
+if ! adim klasor; then
+  echo "[ATLANDI] $KLASOR_ADI klasörü"
+elif getent passwd "$KULLANICI" >/dev/null; then
+  EV="$(getent passwd "$KULLANICI" | cut -d: -f6)"
+  MASAUSTU="$(su - "$KULLANICI" -c 'xdg-user-dir DESKTOP' 2>/dev/null)"
+  if [ -z "$MASAUSTU" ] || [ "$MASAUSTU" = "$EV" ]; then
+    if [ -d "$EV/Desktop" ] && [ ! -d "$EV/Masaüstü" ]; then
+      MASAUSTU="$EV/Desktop"
+    else
+      MASAUSTU="$EV/Masaüstü"
+    fi
+  fi
+  HEDEF="$MASAUSTU/$KLASOR_ADI"
+  mkdir -p "$HEDEF"
+  while IFS= read -r brans; do
+    brans="$(printf '%s' "${brans//\//-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [ -n "$brans" ] && [ "$brans" != "." ] && [ "$brans" != ".." ] && mkdir -p "$HEDEF/$brans"
+  done <<< "$BRANSLAR"
+  chown -R "$KULLANICI": "$MASAUSTU"
+  echo "[OK] Klasörler oluşturuldu: $HEDEF"
+else
+  echo "[UYARI] $KULLANICI kullanıcısı yok, masaüstü klasörü oluşturulmadı."
+fi
+
+# ---------- 5) Varsayılan tarayıcı: Chrome ----------
+mimeapps_chrome_yap() {
+  # $1: mimeapps.list yolu, $2: .desktop adı. Diğer satırlara dokunmaz.
+  python3 - "$1" "$2" <<'PY'
+import configparser, sys
+yol, masaustu = sys.argv[1:]
+cp = configparser.ConfigParser(interpolation=None, strict=False)
+cp.optionxform = str
+try:
+    cp.read(yol, encoding="utf-8")
+except Exception:
+    pass
+if not cp.has_section("Default Applications"):
+    cp.add_section("Default Applications")
+for tur in ("x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"):
+    cp.set("Default Applications", tur, masaustu)
+with open(yol, "w", encoding="utf-8") as f:
+    cp.write(f, space_around_delimiters=False)
+PY
+}
+
+if adim varsayilan; then
+  CHROME_DESKTOP=""
+  for d in google-chrome.desktop chromium.desktop chromium-browser.desktop; do
+    if [ -f "/usr/share/applications/$d" ]; then CHROME_DESKTOP="$d"; break; fi
+  done
+  CHROME_BIN="$(command -v google-chrome-stable || command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+  if [ -z "$CHROME_DESKTOP" ] || [ -z "$CHROME_BIN" ]; then
+    echo "[UYARI] Chrome bulunamadı, varsayılan tarayıcı ayarlanmadı."
+  else
+    # Sistem geneli
+    yedekle "$MIMEAPPS_SISTEM"
+    mimeapps_chrome_yap "$MIMEAPPS_SISTEM" "$CHROME_DESKTOP"
+    chmod 644 "$MIMEAPPS_SISTEM"
+    # Kendi seçimini kaydetmiş kullanıcıların dosyası sistem ayarını ezer, onlar da güncellenir
+    getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
+      [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -n "$ev" ] && [ "$ev" != "/" ] || continue
+      f="$ev/.config/mimeapps.list"
+      [ -f "$f" ] || continue
+      yedekle "$f"
+      mimeapps_chrome_yap "$f" "$CHROME_DESKTOP"
+      chown "$ad": "$f" "$f.tahta-yedek" 2>/dev/null
+    done
+    # x-www-browser / gnome-www-browser
+    mkdir -p "$DURUM_DIZIN"
+    for alt in x-www-browser gnome-www-browser; do
+      if update-alternatives --query "$alt" >/dev/null 2>&1; then
+        [ -f "$DURUM_DIZIN/$alt" ] || update-alternatives --query "$alt" | awk '/^Value:/{print $2}' > "$DURUM_DIZIN/$alt"
+        update-alternatives --set "$alt" "$CHROME_BIN" >/dev/null 2>&1 || true
+      fi
+    done
+    echo "[OK] Varsayılan tarayıcı: Chrome ($CHROME_DESKTOP)"
+  fi
+else
+  echo "[ATLANDI] Varsayılan tarayıcı"
+fi
+
+# ---------- 6) Disk temizliği ----------
+if adim temizlik; then
+  ONCE="$(df --output=avail -B1M / | tail -1 | tr -d ' ')"
+  apt-get clean
+  if command -v journalctl >/dev/null 2>&1; then
+    journalctl --vacuum-time=14d -q 2>/dev/null
+  fi
+  # Kullanıcıların çöp kutusu ve küçük resim önbelleği
+  getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
+    [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -n "$ev" ] && [ "$ev" != "/" ] && [ -d "$ev" ] || continue
+    for d in "$ev/.local/share/Trash/files" "$ev/.local/share/Trash/info" "$ev/.cache/thumbnails"; do
+      [ -d "$d" ] && find "$d" -mindepth 1 -delete 2>/dev/null
+    done
+  done
+  SONRA="$(df --output=avail -B1M / | tail -1 | tr -d ' ')"
+  echo "[OK] Disk temizlendi: $((SONRA - ONCE)) MB boşaldı (şu an $SONRA MB boş)."
+else
+  echo "[ATLANDI] Disk temizliği"
+fi
+
+# ---------- 7) Saat eşitleme ----------
+if adim saat; then
+  timedatectl set-timezone Europe/Istanbul 2>/dev/null
+  timedatectl set-ntp true 2>/dev/null
+  # Okul ağı NTP'yi engelleyebilir. Saat çok yanlışsa HTTPS de çalışmaz,
+  # bu yüzden saat EBA'nın düz HTTP yanıtındaki Date başlığından okunur.
+  UZAK_TARIH=""
+  if command -v curl >/dev/null 2>&1; then
+    UZAK_TARIH="$(curl -sI --max-time 8 http://www.eba.gov.tr | awk -F': ' 'tolower($1)=="date"{print $2}' | tr -d '\r' | head -1)"
+  fi
+  if [ -n "$UZAK_TARIH" ] && UZAK="$(date -d "$UZAK_TARIH" +%s 2>/dev/null)"; then
+    FARK=$((UZAK - $(date +%s)))
+    if [ "${FARK#-}" -gt 120 ]; then
+      date -s "@$UZAK" >/dev/null
+      command -v hwclock >/dev/null 2>&1 && hwclock --systohc 2>/dev/null
+      echo "[OK] Saat düzeltildi (${FARK} sn fark vardı): $(date '+%d.%m.%Y %H:%M')"
+    else
+      echo "[OK] Saat doğru: $(date '+%d.%m.%Y %H:%M')"
+    fi
+  else
+    echo "[UYARI] Saat internetten kontrol edilemedi. Otomatik eşitleme (NTP) açıldı."
+  fi
+else
+  echo "[ATLANDI] Saat eşitleme"
+fi
+
+# ---------- 8) Tahta adı ----------
+if [ -n "$TAHTA_ADI" ]; then
+  if [[ "$TAHTA_ADI" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    mkdir -p "$DURUM_DIZIN"
+    [ -f "$DURUM_DIZIN/eski-ad" ] || hostname > "$DURUM_DIZIN/eski-ad"
+    yedekle /etc/hosts
+    if command -v hostnamectl >/dev/null 2>&1; then
+      hostnamectl set-hostname "$TAHTA_ADI"
+    else
+      echo "$TAHTA_ADI" > /etc/hostname
+      hostname "$TAHTA_ADI"
+    fi
+    if grep -q '^127\.0\.1\.1' /etc/hosts; then
+      sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t$TAHTA_ADI/" /etc/hosts
+    else
+      printf '127.0.1.1\t%s\n' "$TAHTA_ADI" >> /etc/hosts
+    fi
+    echo "[OK] Tahta adı: $TAHTA_ADI"
+  else
+    echo "[UYARI] Tahta adı geçersiz ($TAHTA_ADI). Yalnızca küçük harf, rakam ve '-' kullan."
+  fi
+fi
+
+# ---------- 9) Aracı tahtaya kur, otomatik güncellemeyi aç ----------
+if adim oto; then
+  KAYNAK="$(readlink -f "$0")"
+  KURULU_SURUM="$(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
+  if [ "$KAYNAK" != "$KURULU_YOL" ] && { [ -z "$KURULU_SURUM" ] || ! surum_yeni_mi "$KURULU_SURUM" "$SURUM"; }; then
+    # Kurulu sürüm bundan yeni değilse bu dosya kurulur
+    [ -f "$KURULU_YOL" ] && cp -p "$KURULU_YOL" "$KURULU_YOL.yedek"
+    cp "$KAYNAK" "$KURULU_YOL.yeni"
+  else
+    cp "$KURULU_YOL" "$KURULU_YOL.yeni"
+    [ "$KAYNAK" != "$KURULU_YOL" ] && echo "[BİLGİ] Tahtada daha yeni bir sürüm ($KURULU_SURUM) kurulu, o korundu."
+  fi
+  # Parola ve bu kurulumda kullanılan listeler kurulu kopyaya yazılır
+  [ -n "$ETAP_PAROLA" ] && parola_blogu "$KURULU_YOL.yeni" "$ETAP_PAROLA"
+  blok_yaz "$KURULU_YOL.yeni" LISTELER "$(liste_blogu)"
+  if bash -n "$KURULU_YOL.yeni" && bash "$KURULU_YOL.yeni" --saglik >/dev/null 2>&1; then
+    chown root:root "$KURULU_YOL.yeni"
+    chmod 755 "$KURULU_YOL.yeni"
+    mv -f "$KURULU_YOL.yeni" "$KURULU_YOL"
+    mkdir -p "$AYAR_DIZIN" "$DURUM_DIZIN"
+    [ -f "$AYAR_DIZIN/kanal" ] || echo "kararli" > "$AYAR_DIZIN/kanal"
+
+    cat > "$GUNCELLE_SERVIS" <<EOF
+[Unit]
+Description=Tahta Ayar otomatik guncelleme
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $KURULU_YOL --guncelle-oto
+EOF
+    # Açılıştan 10 dk sonra ve günde bir. Rastgele 6 saate kadar bekleme:
+    # yeni sürüm tüm tahtalara aynı anda gitmez, sorun önce birkaç tahtada görülür.
+    cat > "$GUNCELLE_ZAMAN" <<EOF
+[Unit]
+Description=Tahta Ayar gunluk guncelleme denetimi
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1d
+RandomizedDelaySec=6h
+
+[Install]
+WantedBy=timers.target
+EOF
+    # Bekleyen ayarlar açılışta, giriş ekranından önce uygulanır (ders ortasında değil)
+    cat > "$UYGULA_SERVIS" <<EOF
+[Unit]
+Description=Tahta Ayar bekleyen ayarlari uygula
+Before=display-manager.service
+ConditionPathExists=$BEKLEYEN_AYAR
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $KURULU_YOL --oto-uygula
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1
+    OTO_DURUM="otomatik güncelleme açık"
+    if ! systemctl enable --now tahta-ayar-guncelle.timer >/dev/null 2>&1; then
+      echo "[UYARI] Güncelleme zamanlayıcısı açılamadı."
+      OTO_DURUM="otomatik güncelleme AÇILAMADI"
+    fi
+    systemctl enable tahta-ayar-uygula.service >/dev/null 2>&1 || echo "[UYARI] Açılış servisi açılamadı."
+
+    # Menü kısayolu yalnızca yönetici hesabında
+    EV_ADMIN="$(getent passwd "$ETAP_ADMIN" | cut -d: -f6)"
+    if [ -n "$EV_ADMIN" ] && [ -d "$EV_ADMIN" ]; then
+      GRUP_ADMIN="$(id -gn "$ETAP_ADMIN")"
+      for d in .local .local/share .local/share/applications; do
+        [ -d "$EV_ADMIN/$d" ] || install -d -o "$ETAP_ADMIN" -g "$GRUP_ADMIN" "$EV_ADMIN/$d"
+      done
+      cat > "$EV_ADMIN/.local/share/applications/tahta-ayar.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Tahta Ayar
+Comment=Akıllı tahta kurulum ve güncelleme aracı
+Exec=bash $KURULU_YOL
+Icon=preferences-system
+Terminal=false
+Categories=Settings;System;
+EOF
+      chown "$ETAP_ADMIN":"$GRUP_ADMIN" "$EV_ADMIN/.local/share/applications/tahta-ayar.desktop"
+    fi
+    echo "[OK] Araç kuruldu: $KURULU_YOL ($(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)), $OTO_DURUM."
+  else
+    rm -f "$KURULU_YOL.yeni"
+    echo "[HATA] Kurulacak kopya sağlık denetiminden geçemedi, araç kurulmadı."
+  fi
+else
+  echo "[ATLANDI] Aracı tahtaya kurma"
+fi
+
+# ---------- Bitti ----------
+echo
+[ -f "$KAYIT_DOSYA" ] && adim kayit && echo "Kayıt dosyası: $KAYIT_DOSYA"
+echo "Bitti. Tarayıcıları kapatıp aç. Kontrol: chrome://policy ve about:policies"
+echo "Otomatik giriş için tahtayı yeniden başlat."
+echo "Geri almak için: bash $0 --sifirla"
