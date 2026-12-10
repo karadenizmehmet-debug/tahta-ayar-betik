@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.0.1"
+SURUM="2.0.2"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -615,7 +615,12 @@ class Pencere(Gtk.Window):
 
         # Firefox
         if shutil.which("firefox") or shutil.which("firefox-esr"):
-            m = dosya_oku("/etc/firefox/policies/policies.json")
+            m = None
+            for yol in ("/etc/firefox/policies/policies.json", "/etc/firefox-esr/policies/policies.json",
+                        "/usr/lib/firefox-esr/distribution/policies.json", "/usr/lib/firefox/distribution/policies.json"):
+                m = dosya_oku(os.path.realpath(yol))
+                if m:
+                    break
             try:
                 p = json.loads(m)["policies"] if m else {}
             except Exception:
@@ -1096,6 +1101,14 @@ class Pencere(Gtk.Window):
         if ad:
             arg.append("--tahta-adi=" + ad)
         arg += ["ogretmen", self.anasayfa.get_text().strip() or "https://www.google.com"]
+        if "chrome" in secili and subprocess.run(["pgrep", "-u", "ogretmen", "-x", "chrome|chromium"],
+                                                 capture_output=True).returncode == 0:
+            if not self.soru("Chrome kapatılacak",
+                             "ogretmen hesabında Chrome açık. Yer imlerini çubuğa yazmak için Chrome kapatılacak. "
+                             "Açık sayfalarda kaydedilmemiş bir şey varsa önce kaydet.\n\nDevam edilsin mi?"):
+                for g in (f_imler, f_brans):
+                    os.remove(g)
+                return
         self.yetkili_calistir(arg, bitince=self.guncelleme_denetle, gecici=(f_imler, f_brans))
 
     def sifirla(self, _):
@@ -1183,8 +1196,20 @@ chrome_imleri() {
   local ev
   ev="$(getent passwd "$1" | cut -d: -f6)"
   [ -n "$ev" ] && [ -d "$ev" ] || return 0
-  if [ "$3" = "yaz" ] && pgrep -u "$1" -f "chrome|chromium" >/dev/null 2>&1; then
-    echo "[UYARI] $1 hesabında tarayıcı açık. Yer imlerinin görünmesi için tarayıcıyı kapatıp aç."
+  # Tarayıcı açıkken yazılan dosyayı tarayıcı kapanırken kendi bildiğiyle ezer.
+  # Bu yüzden önce tarayıcı kapatılır (yalnızca süreç adı tam "chrome"/"chromium" olanlar).
+  if pgrep -u "$1" -x 'chrome|chromium' >/dev/null 2>&1; then
+    pkill -TERM -u "$1" -x 'chrome|chromium' 2>/dev/null
+    local i
+    for i in $(seq 1 20); do
+      pgrep -u "$1" -x 'chrome|chromium' >/dev/null 2>&1 || break
+      sleep 0.5
+    done
+    if pgrep -u "$1" -x 'chrome|chromium' >/dev/null 2>&1; then
+      pkill -KILL -u "$1" -x 'chrome|chromium' 2>/dev/null
+      sleep 1
+    fi
+    echo "[BİLGİ] $1 hesabında açık olan tarayıcı kapatıldı."
   fi
   python3 - "$ev/$2" "$3" "$(id -u "$1")" "$(id -g "$1")" "$YER_IMLERI" <<'PY'
 import json, os, sys, time
@@ -1429,7 +1454,7 @@ GUNCELLEME_URL="https://clients2.google.com/service/update2/crx"
 
 CHROME_DIZINLERI="/etc/opt/chrome/policies/managed /etc/chromium/policies/managed"
 CHROME_DOSYA="tahta-ayar.json"
-FIREFOX_DOSYALARI="/etc/firefox/policies/policies.json /usr/lib/firefox-esr/distribution/policies.json /usr/lib/firefox/distribution/policies.json"
+FIREFOX_DOSYALARI="/etc/firefox/policies/policies.json /etc/firefox-esr/policies/policies.json /usr/lib/firefox-esr/distribution/policies.json /usr/lib/firefox/distribution/policies.json"
 GDM_CONF="/etc/gdm3/daemon.conf"
 LIGHTDM_CONF="/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf"
 LIGHTDM_ANA="/etc/lightdm/lightdm.conf"
@@ -1928,6 +1953,8 @@ fi
 # Var olan policies.json silinmez: yedeklenir, bizim ayarlar içine eklenir.
 firefox_politika_yaz() {
   local yol="$1"
+  # Klasör yoksa yazma sessizce başarısız oluyordu: önce oluşturulur
+  mkdir -p "$(dirname "$yol")" || { echo "[HATA] Klasör oluşturulamadı: $(dirname "$yol")"; return 1; }
   yedekle "$yol"
   python3 - "$yol" "$ANASAYFA" "$YER_IMLERI" <<'PY'
 import json, os, sys
@@ -1958,18 +1985,25 @@ p["Bookmarks"] = mevcut
 with open(yol, "w", encoding="utf-8") as f:
     json.dump(veri, f, ensure_ascii=False, indent=2)
 PY
-  chmod 644 "$yol"
-  echo "[OK] Firefox politikası: $yol"
+  if [ -s "$yol" ]; then
+    chmod 644 "$yol"
+    echo "[OK] Firefox politikası: $yol"
+  else
+    echo "[HATA] Firefox politikası yazılamadı: $yol"
+  fi
 }
 
 if ! adim firefox; then
   echo "[ATLANDI] Firefox ayarları"
 elif command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1; then
+  # Hangi yolu okuduğu Firefox paketine göre değişiyor: hepsine aynı politika yazılır
   firefox_politika_yaz /etc/firefox/policies/policies.json
+  [ -d /etc/firefox-esr ] && firefox_politika_yaz /etc/firefox-esr/policies/policies.json
   for d in /usr/lib/firefox-esr/distribution /usr/lib/firefox/distribution; do
-    if [ -d "$(dirname "$d")" ] && [ ! -L "$d" ]; then
-      firefox_politika_yaz "$d/policies.json"
-    fi
+    [ -d "$(dirname "$d")" ] || continue
+    # distribution bir bağlantıysa gösterdiği klasöre yazılır
+    hedef="$(readlink -f "$d")"
+    firefox_politika_yaz "${hedef:-$d}/policies.json"
   done
 else
   echo "[BİLGİ] Firefox bulunamadı, atlandı."
