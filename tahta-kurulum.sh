@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.0.3"
+SURUM="2.0.4"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1297,6 +1297,38 @@ if mod == "yaz":
 else:
     print("[OK] Yer imleri çubuktan kaldırıldı: %s" % kok)
 PY
+  [ "$3" = "yaz" ] && chrome_simgeleri "$1" "$ev/$2"
+}
+
+# Site simgeleri (favicon) Chrome'a ancak site bir kez açılınca gelir.
+# Bu yüzden her yer imi görünmez (headless) Chrome ile kullanıcının profilinde bir kez açılır.
+# İnternet yoksa sessizce geçilir, simgeler ilk tıklamada gelir.
+# $1 kullanıcı, $2 tarayıcı veri klasörü
+chrome_simgeleri() {
+  local bin gecici satir url n=0
+  case "$2" in
+    */chromium) bin="$(command -v chromium || command -v chromium-browser || true)" ;;
+    *) bin="$(command -v google-chrome-stable || command -v google-chrome || true)" ;;
+  esac
+  [ -n "$bin" ] && [ -n "$YER_IMLERI" ] || return 0
+  command -v runuser >/dev/null 2>&1 || return 0
+  gecici="$(mktemp -d)"
+  chown "$1": "$gecici"
+  while IFS= read -r satir; do
+    url="${satir#*|}"
+    [ -n "$url" ] || continue
+    if timeout 40 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
+         --headless=new --no-first-run --disable-gpu --user-data-dir="$2" --profile-directory=Default \
+         --virtual-time-budget=8000 --screenshot="$gecici/s.png" "$url" >/dev/null 2>&1; then
+      n=$((n + 1))
+    fi
+  done <<< "$YER_IMLERI"
+  rm -rf "$gecici"
+  if [ "$n" -gt 0 ]; then
+    echo "[OK] Site simgeleri alındı ($n site)."
+  else
+    echo "[BİLGİ] Site simgeleri alınamadı (internet yok?). Siteler ilk açılınca gelir."
+  fi
 }
 
 # Arayüz parolayı geçici bir dosyayla da verebilir (betik dosyasına yazılamıyorsa)
