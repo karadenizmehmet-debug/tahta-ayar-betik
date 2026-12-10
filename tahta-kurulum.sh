@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.0.2"
+SURUM="2.0.3"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1286,6 +1286,12 @@ for profil in profiller:
         json.dump(veri, f, ensure_ascii=False, indent=3)
     os.replace(gecici, dosya)
     sahiplen(dosya)
+    # Yeni Chrome sürümleri (159 vb.) yer imlerini şifreli dosyada tutar ve düz dosyayı ezer.
+    # Şifreli dosya kenara alınınca Chrome düz dosyadan yükleyip şifreliyi yeniden oluşturur.
+    # Düz dosya Chrome'un son halinin kopyası olduğu için kullanıcının kendi yer imleri kaybolmaz.
+    for ad in os.listdir(profil):
+        if ad.startswith("Encrypted") and "Bookmarks" in ad and not ad.endswith(".tahta-yedek"):
+            os.replace(os.path.join(profil, ad), os.path.join(profil, ad + ".tahta-yedek"))
 if mod == "yaz":
     print("[OK] %d yer imi çubuğa eklendi: %s (%d profil)" % (toplam, kok, len(profiller)))
 else:
