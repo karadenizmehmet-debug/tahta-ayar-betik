@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.0"
+SURUM="2.0.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -27,8 +27,8 @@ SURUM="2.0"
 #
 # Kurulumda yapılanlar (tüm kullanıcılar için):
 #   - Önce sistem güncellemesi (ETAP kurulum belgesinin önerdiği ilk adım, isteğe bağlı)
-#   - Chrome/Chromium: uBlock Origin Lite, ana sayfa düğmesi + adresi, yer imi çubuğu (MEB)
-#   - Firefox: uBlock Origin, ana sayfa, yer imi çubuğu (MEB)
+#   - Chrome/Chromium: uBlock Origin Lite, ana sayfa düğmesi + adresi, yer imleri doğrudan çubukta
+#   - Firefox: uBlock Origin, ana sayfa, yer imleri doğrudan çubukta
 #   - ogretmen kullanıcısına otomatik giriş
 #   - ogretmen masaüstüne "Öğretmen Dosyaları" klasörü ve branş klasörleri
 #   - Varsayılan tarayıcı Chrome
@@ -592,8 +592,8 @@ class Pencere(Gtk.Window):
         # Chrome / Chromium
         chrome_var = shutil.which("google-chrome") or shutil.which("google-chrome-stable") or os.path.isdir("/opt/google/chrome")
         chromium_var = shutil.which("chromium") or shutil.which("chromium-browser")
-        for ad, var, yol in (("Chrome ayarları", chrome_var, "/etc/opt/chrome/policies/managed/tahta-ayar.json"),
-                             ("Chromium ayarları", chromium_var, "/etc/chromium/policies/managed/tahta-ayar.json")):
+        for ad, var, yol, kok in (("Chrome ayarları", chrome_var, "/etc/opt/chrome/policies/managed/tahta-ayar.json", "google-chrome"),
+                                  ("Chromium ayarları", chromium_var, "/etc/chromium/policies/managed/tahta-ayar.json", "chromium")):
             if not var:
                 continue
             m = dosya_oku(yol)
@@ -602,8 +602,14 @@ class Pencere(Gtk.Window):
                 continue
             try:
                 p = json.loads(m)
-                n = len([b for b in p.get("ManagedBookmarks", []) if "url" in b])
-                S.append((ok, ad, "uygulanmış · ana sayfa %s · %d yer imi" % (p.get("HomepageLocation", "?"), n)))
+                n = 0
+                try:
+                    with open(os.path.expanduser("~/.config/%s/Default/Bookmarks" % kok), encoding="utf-8") as f:
+                        cubuk = json.load(f)["roots"]["bookmark_bar"].get("children", [])
+                    n = len([c for c in cubuk if c.get("meta_info", {}).get("tahta_ayar") == "1"])
+                except Exception:
+                    pass
+                S.append((ok, ad, "uygulanmış · ana sayfa %s · çubukta %d yer imi" % (p.get("HomepageLocation", "?"), n)))
             except Exception:
                 S.append((bilinmez, ad, "dosya var ama okunamadı"))
 
@@ -615,7 +621,7 @@ class Pencere(Gtk.Window):
             except Exception:
                 p = {}
             if "uBlock0@raymondhill.net" in p.get("ExtensionSettings", {}):
-                n = len([b for b in p.get("Bookmarks", []) if b.get("Folder") == "MEB"])
+                n = len([b for b in p.get("Bookmarks", []) if b.get("Placement") == "toolbar" and not b.get("Folder")])
                 S.append((ok, "Firefox ayarları", "uygulanmış · ana sayfa %s · %d yer imi" % (p.get("Homepage", {}).get("URL", "?"), n)))
             else:
                 S.append((no, "Firefox ayarları", "uygulanmamış"))
@@ -1169,6 +1175,99 @@ parola_blogu() {
   blok_yaz "$1" PAROLA "ETAP_PAROLA_KAYIT='$b64'"
 }
 
+# Chrome'da yer imlerini doğrudan yer imi çubuğuna yazar (klasörsüz).
+# Politika (ManagedBookmarks) hep tek bir klasör açtığı için kullanıcının profil dosyası düzenlenir.
+# Bizim eklediklerimiz "tahta_ayar" işaretiyle tanınır: yeniden kurulumda yenilenir, sıfırlamada silinir.
+# $1 kullanıcı, $2 tarayıcı veri klasörü (ör. ~/.config/google-chrome), $3 yaz|sil
+chrome_imleri() {
+  local ev
+  ev="$(getent passwd "$1" | cut -d: -f6)"
+  [ -n "$ev" ] && [ -d "$ev" ] || return 0
+  if [ "$3" = "yaz" ] && pgrep -u "$1" -f "chrome|chromium" >/dev/null 2>&1; then
+    echo "[UYARI] $1 hesabında tarayıcı açık. Yer imlerinin görünmesi için tarayıcıyı kapatıp aç."
+  fi
+  python3 - "$ev/$2" "$3" "$(id -u "$1")" "$(id -g "$1")" "$YER_IMLERI" <<'PY'
+import json, os, sys, time
+kok, mod, uid, gid, yer_imleri = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+
+def sahiplen(yol):
+    try:
+        os.chown(yol, uid, gid)
+    except OSError:
+        pass
+
+profiller = []
+if os.path.isdir(kok):
+    profiller = [os.path.join(kok, d) for d in sorted(os.listdir(kok))
+                 if (d == "Default" or d.startswith("Profile ")) and os.path.isdir(os.path.join(kok, d))]
+if not profiller:
+    if mod != "yaz":
+        sys.exit(0)
+    # Tarayıcı bu hesapta hiç açılmamış: boş bir profil hazırlanır
+    for yol in (kok, os.path.join(kok, "Default")):
+        if not os.path.isdir(yol):
+            os.makedirs(yol)
+            sahiplen(yol)
+    profiller = [os.path.join(kok, "Default")]
+
+simdi = str(int((time.time() + 11644473600) * 1000000))
+bos_klasor = lambda kimlik, ad: {"children": [], "date_added": simdi, "date_modified": "0",
+                                  "id": kimlik, "name": ad, "type": "folder"}
+toplam = 0
+for profil in profiller:
+    dosya = os.path.join(profil, "Bookmarks")
+    veri = None
+    if os.path.isfile(dosya):
+        try:
+            with open(dosya, encoding="utf-8") as f:
+                veri = json.load(f)
+        except Exception:
+            veri = None
+    if veri is None:
+        if mod != "yaz":
+            continue
+        veri = {"roots": {"bookmark_bar": bos_klasor("1", "Yer işareti çubuğu"),
+                          "other": bos_klasor("2", "Diğer yer işaretleri"),
+                          "synced": bos_klasor("3", "Mobil yer işaretleri")},
+                "version": 1}
+    cubuk = veri["roots"]["bookmark_bar"]
+    # Eski sürümlerin bıraktıkları ve önceki kurulumdan kalanlar çıkarılır
+    cubuk["children"] = [c for c in cubuk.get("children", [])
+                         if c.get("meta_info", {}).get("tahta_ayar") != "1"]
+    if mod == "yaz":
+        enbuyuk = [0]
+        def tara(dugum):
+            try:
+                enbuyuk[0] = max(enbuyuk[0], int(dugum.get("id", 0)))
+            except ValueError:
+                pass
+            for c in dugum.get("children", []):
+                tara(c)
+        for r in veri["roots"].values():
+            if isinstance(r, dict):
+                tara(r)
+        yeni = []
+        for satir in yer_imleri.strip().splitlines():
+            ad, url = satir.split("|", 1)
+            enbuyuk[0] += 1
+            yeni.append({"date_added": simdi, "id": str(enbuyuk[0]), "meta_info": {"tahta_ayar": "1"},
+                         "name": ad, "type": "url", "url": url})
+        cubuk["children"] = yeni + cubuk["children"]
+        toplam = len(yeni)
+    # Sağlama değeri artık tutmaz; yoksa tarayıcı dosyayı olduğu gibi kabul eder
+    veri.pop("checksum", None)
+    gecici = dosya + ".tahta-gecici"
+    with open(gecici, "w", encoding="utf-8") as f:
+        json.dump(veri, f, ensure_ascii=False, indent=3)
+    os.replace(gecici, dosya)
+    sahiplen(dosya)
+if mod == "yaz":
+    print("[OK] %d yer imi çubuğa eklendi: %s (%d profil)" % (toplam, kok, len(profiller)))
+else:
+    print("[OK] Yer imleri çubuktan kaldırıldı: %s" % kok)
+PY
+}
+
 # Arayüz parolayı geçici bir dosyayla da verebilir (betik dosyasına yazılamıyorsa)
 for arg in "$@"; do
   case "$arg" in
@@ -1632,6 +1731,13 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
       echo "[OK] Silindi: $d/$CHROME_DOSYA"
     fi
   done
+  # Chrome'da çubuğa eklenen yer imleri (kullanıcının kendi yer imlerine dokunulmaz)
+  getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
+    [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -n "$ev" ] && [ "$ev" != "/" ] || continue
+    for k in .config/google-chrome .config/chromium; do
+      [ -d "$ev/$k" ] && chrome_imleri "$ad" "$k" sil
+    done
+  done
   for f in $FIREFOX_DOSYALARI; do
     geri_yukle "$f"
   done
@@ -1779,13 +1885,10 @@ fi
 chrome_politika_yaz() {
   local dizin="$1"
   mkdir -p "$dizin"
-  python3 - "$dizin/$CHROME_DOSYA" "$ANASAYFA" "$UBLOCK_ID;$GUNCELLEME_URL" "$YER_IMLERI" <<'PY'
+  python3 - "$dizin/$CHROME_DOSYA" "$ANASAYFA" "$UBLOCK_ID;$GUNCELLEME_URL" <<'PY'
 import json, sys
-yol, anasayfa, eklenti, yer_imleri = sys.argv[1:]
-imler = [{"toplevel_name": "MEB"}]
-for satir in yer_imleri.strip().splitlines():
-    ad, url = satir.split("|", 1)
-    imler.append({"name": ad, "url": url})
+yol, anasayfa, eklenti = sys.argv[1:]
+# Yer imleri politikayla değil (o hep klasör açar), chrome_imleri ile doğrudan çubuğa yazılır
 politika = {
     "ExtensionInstallForcelist": [eklenti],
     "ShowHomeButton": True,
@@ -1794,7 +1897,6 @@ politika = {
     "RestoreOnStartup": 4,
     "RestoreOnStartupURLs": [anasayfa],
     "BookmarkBarEnabled": True,
-    "ManagedBookmarks": imler,
 }
 with open(yol, "w", encoding="utf-8") as f:
     json.dump(politika, f, ensure_ascii=False, indent=2)
@@ -1807,10 +1909,12 @@ if adim chrome; then
 BULUNDU=0
 if [ -d /opt/google/chrome ] || command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1; then
   chrome_politika_yaz /etc/opt/chrome/policies/managed
+  chrome_imleri "$KULLANICI" .config/google-chrome yaz
   BULUNDU=1
 fi
 if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
   chrome_politika_yaz /etc/chromium/policies/managed
+  chrome_imleri "$KULLANICI" .config/chromium yaz
   BULUNDU=1
 fi
 if [ "$BULUNDU" -eq 0 ]; then
@@ -1843,10 +1947,13 @@ p.setdefault("ExtensionSettings", {})["uBlock0@raymondhill.net"] = {
 p["Homepage"] = {"URL": anasayfa, "Locked": False, "StartPage": "homepage"}
 p["ShowHomeButton"] = True
 p["DisplayBookmarksToolbar"] = "always"
-mevcut = [b for b in p.get("Bookmarks", []) if b.get("Folder") != "MEB"]
+# Önceki kurulumların eklediği çubuk yer imleri (eski sürümlerde "MEB" klasöründe) çıkarılır
+mevcut = [b for b in p.get("Bookmarks", [])
+          if not (b.get("Placement") == "toolbar" and b.get("Folder") in (None, "", "MEB"))]
 for satir in yer_imleri.strip().splitlines():
     ad, url = satir.split("|", 1)
-    mevcut.append({"Title": ad, "URL": url, "Placement": "toolbar", "Folder": "MEB"})
+    # Klasör verilmeyince doğrudan çubuğa eklenir
+    mevcut.append({"Title": ad, "URL": url, "Placement": "toolbar"})
 p["Bookmarks"] = mevcut
 with open(yol, "w", encoding="utf-8") as f:
     json.dump(veri, f, ensure_ascii=False, indent=2)
