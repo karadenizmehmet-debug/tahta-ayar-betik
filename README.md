@@ -40,6 +40,8 @@ tahta-ayar --esitle[=panel|usb]
 Panel yolunda sistem güncellemesi (apt), otomatik giriş, araç kurulumu ve tahta adı (hostname) yapılmaz. Görünen ad kilitte değişir. Yer imleri: en çok 30, ad 1-60 karakter, adres yalnız `https://`, en çok 500 karakter. Liste kurulu araca kaydedilir, sonraki **Ayarları uygula** da onu kullanır.
 
 Testler: `sudo bash testler/panel-modu.sh` (sahte kök), `sudo EVET=1 bash testler/sistem-mod-gecisi.sh` (yalnız atılabilir makinede, sistem dosyalarını değiştirir).
+Kilitle birlikte: `bash testler/kapsayici/calistir.sh <tahta-kilit-kurulum-X.tar.gz>` (Docker, Debian 12: USB kurulumu, gerçek kilit kurulumu, panelden güncelleme, kilidi kaldırma).
+VirtualBox ETAP 23.5: her adımdan sonra `sudo bash testler/vm-denetim.sh usb|kilit|olc|panel|kaldirildi`, sonunda `bash testler/vm-denetim.sh tablo`.
 
 ## Yayınlama (yayıncının bilgisayarında)
 

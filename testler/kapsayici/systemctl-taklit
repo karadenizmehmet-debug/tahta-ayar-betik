@@ -1,0 +1,17 @@
+#!/bin/bash
+# Mehmet Karadeniz, 2026-2027 — systemd'siz kapsayıcıda systemctl taklidi: çağrıları kaydeder,
+# enable/disable'ı gerçek systemctl gibi .wants bağlantısıyla yapar, 'is-enabled' ve 'list-timers' yanıtlar.
+echo "$(date +%T) systemctl $*" >> /var/log/systemctl-taklit.log
+S=/etc/systemd/system; W=$S/multi-user.target.wants; T=$S/timers.target.wants; mkdir -p "$W" "$T"
+eylem=""; birimler=()
+for a in "$@"; do case "$a" in --now|--quiet|-q|--no-block) ;; enable|disable|is-enabled|start|stop|restart|daemon-reload|reboot|list-timers|is-active) eylem="$a" ;; *) birimler+=("$a") ;; esac; done
+for b in "${birimler[@]}"; do case "$b" in *.*) ;; *) b="$b.service" ;; esac
+  hedef="$W"; case "$b" in *.timer) hedef="$T" ;; esac
+  case "$eylem" in
+    enable) [ -f "$S/$b" ] || [ -f "/lib/systemd/system/$b" ] || { echo "Unit $b does not exist" >&2; exit 1; }; ln -sf "$S/$b" "$hedef/$b" ;;
+    disable) rm -f "$W/$b" "$T/$b" ;;
+    is-enabled) [ -e "$W/$b" ] || [ -e "$T/$b" ] && { echo enabled; exit 0; } || { echo disabled; exit 1; } ;;
+  esac
+done
+[ "$eylem" = list-timers ] && ls "$T" 2>/dev/null
+exit 0
