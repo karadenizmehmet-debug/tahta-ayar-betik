@@ -6,7 +6,7 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 
 1. `https://karadenizmehmet-debug.github.io/tahta-ayar-betik/indir/tahta-kurulum.sh` dosyasını indir (ya da USB'den kopyala).
 2. `bash tahta-kurulum.sh` ile arayüzü aç.
-3. İlk işlemde `etapadmin` parolası bir kez sorulur ve betiğe kaydedilir.
+3. Yetki gereken ilk işlemde `etapadmin` parolası sorulur. Parola hiçbir dosyaya yazılmaz, pencere kapanınca unutulur.
 4. "Aracı tahtaya kur, otomatik güncellemeyi aç" seçiliyken **Kur**'a bas. Araç `/usr/local/bin/tahta-ayar` olarak kurulur, menüde yalnızca `etapadmin` hesabında görünür.
 
 ## Kendini güncelleme
@@ -30,6 +30,24 @@ bash yayinla.sh --devam          # durdurulan güncellemeleri sürdür
 
 Gizli anahtar `~/.tahta-ayar-anahtar/gizli.pem` dosyasında durur ve repoya asla girmez. Yedeğini al: kaybolursa tahtalar yeni sürüm kabul etmez.
 
-Repodaki `tahta-kurulum.sh` dosyasında parola satırı her zaman `ETAP_PAROLA_KAYIT=''` olmalıdır. `yayinla.sh` parolalı bir dosyayı yayınlamaz.
+## Parola
+
+2.1.0'dan beri betik yönetici parolasını hiçbir yere kaydetmez. Arayüz parolayı yalnız bellekte tutar, betiğe standart girdiden verir (`--parola-stdin`).
+
+2.0.x ve öncesi parolayı base64 olarak betik dosyasına yazıyordu. Bu izler `--kur` ve `--sifirla` sonunda kendiliğinden silinir. Elle:
+
+```bash
+sudo tahta-ayar --parola-izi   # denetim: çıkış 0 iz yok, 2 iz var
+sudo tahta-ayar --temizle      # izleri sil, eski kurulu aracı 2.1.0 ile değiştir
+```
+
+Aracı kurmadan, yalnız komutla denetim (çıkış 1 = iz yok):
+
+```bash
+sudo grep -rlsIE "^ETAP_PAROLA_KAYIT='[^']+'" /usr/local/bin /usr/local/sbin /home /root /tmp /var/tmp /opt /srv /media /run/media; echo "çıkış: $?"
+ls /tmp/tahta-p-* /tmp/tahta-kurulum.*.sh 2>/dev/null
+```
+
+`yayinla.sh` parola satırı dolu bir dosyayı yayınlamaz.
 
 © 2026-2027 Mehmet Karadeniz

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.0.4"
+SURUM="2.1.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -47,12 +47,10 @@ ACIK_ANAHTAR=''
 # <<< ACIK_ANAHTAR <<<
 
 # ---------- Yönetici parolası ----------
-# Repodaki sürümde boştur. Arayüz ilk kullanımda bir kez sorup buraya yazar.
-# base64 yalnızca göz ucuyla okunmasını engeller, şifreleme değildir.
-# >>> PAROLA >>>
-ETAP_PAROLA_KAYIT=''
-# <<< PAROLA <<<
-ETAP_PAROLA="$(printf '%s' "$ETAP_PAROLA_KAYIT" | base64 -d 2>/dev/null || true)"
+# 2.1.0'dan beri parola hiçbir dosyaya yazılmaz. Arayüz parolayı yalnız bellekte tutar
+# ve betiğe --parola-stdin ile standart girdiden verir (komut satırında görünmez).
+# Eski sürümlerin bıraktığı parola izlerini --temizle siler, --parola-izi denetler.
+ETAP_PAROLA=""
 # Yönetici hesabının adı (ogretmen hesabında sudo yoksa su ile bu hesaba geçilir)
 ETAP_ADMIN='etapadmin'
 
@@ -98,7 +96,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib
 
 (BETIK, SURUM, BETIK_IMLER, BETIK_BRANS, KLASOR_ADI, BETIK_ANASAYFA,
- PAROLA_VAR, ETAP_ADMIN, ADRESLER, KURULU_YOL, AYAR_DIZIN) = sys.argv[1:12]
+ ETAP_ADMIN, ADRESLER, KURULU_YOL, AYAR_DIZIN) = sys.argv[1:11]
 ADRESLER = ADRESLER.split()
 DURUM_DIZIN = "/var/lib/tahta-kurulum"
 # Betiğe yazılamazsa (salt okunur yer) listeler buraya yedeklenir
@@ -191,13 +189,6 @@ def betige_yaz(imler, branslar, anasayfa):
         "# Masaüstü \"" + KLASOR_ADI + "\" içindeki branş klasörleri",
         "BRANSLAR=" + kabuk_tirnak("\n".join(branslar)),
     ])
-
-
-def betige_parola_yaz(parola):
-    """Parolayı base64 olarak betiğin PAROLA bölümüne yazar."""
-    import base64
-    b64 = base64.b64encode(parola.encode("utf-8")).decode("ascii")
-    blok_degistir("PAROLA", ["ETAP_PAROLA_KAYIT='%s'" % b64])
 
 
 def parola_dogrula(parola):
@@ -294,8 +285,8 @@ class Pencere(Gtk.Window):
         self.set_default_size(760, 600)
         self.calisiyor = False
         self.ayar = Gtk.Settings.get_default()
-        self.parola_var = PAROLA_VAR == "1"
-        self.temizlenecek = []
+        # Parola yalnız bu pencere açıkken bellekte durur, hiçbir dosyaya yazılmaz (2.1.0)
+        self.parola = None
         self.kanal_yukleniyor = False
 
         # Başlık çubuğu: ad + sürüm, gece/gündüz, paylaş
@@ -717,8 +708,7 @@ class Pencere(Gtk.Window):
         bek = (dosya_oku(os.path.join(DURUM_DIZIN, "bekleyen-ayar")) or "").strip()
         if bek:
             S.append((bilgi, "Bekleyen ayarlar", bek + " (tahta yeniden açılınca uygulanacak)"))
-        S.append((ok if self.parola_var else bilinmez, "Yönetici parolası",
-                  "kayıtlı" if self.parola_var else "kayıtlı değil (ilk işlemde sorulur)"))
+        S.append((ok, "Yönetici parolası", "saklanmaz, pencere açıldıktan sonraki ilk işlemde sorulur"))
 
         if os.path.exists("/var/lib/tahta-kurulum/fabrika"):
             S.append((bilgi, "İlk açılış ayarlarına dönüş", "bekliyor, tahta yeniden başlayınca uygulanacak"))
@@ -822,10 +812,6 @@ class Pencere(Gtk.Window):
         self.geri_btn = Gtk.Button(label="↩ Önceki sürüme dön")
         self.geri_btn.connect("clicked", self.geri_al)
         dugme.pack_start(self.geri_btn, False, False, 0)
-        self.parola_btn = Gtk.Button(label="🔑 Yönetici parolası")
-        self.parola_btn.set_tooltip_text("etapadmin parolasını gir ya da değiştir")
-        self.parola_btn.connect("clicked", self.parola_degistir)
-        dugme.pack_end(self.parola_btn, False, False, 0)
         kutu.pack_start(dugme, False, False, 0)
         return kutu
 
@@ -918,62 +904,19 @@ class Pencere(Gtk.Window):
                 continue
             return parola
 
-    def parola_kaydet(self, parola):
-        """Parolayı betiğe yazar. Yazılamazsa (ör. tahtaya kurulu, salt okunur) geçici dosya yolunu döndürür."""
-        try:
-            betige_parola_yaz(parola)
-            self.parola_var = True
-            return None
-        except Exception:
-            fd, yol = tempfile.mkstemp(prefix="tahta-p-")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(parola)
-            os.chmod(yol, 0o600)
-            self.temizlenecek.append(yol)
-            return yol
-
     def yetkili_calistir(self, argumanlar, bitince=None, gecici=()):
-        """Yönetici yetkisi gereken işlemler. Parola kayıtlı değilse bir kez sorulur."""
-        if os.getuid() == 0 or self.parola_var:
+        """Yönetici yetkisi gereken işlemler. Parola pencere açıkken bir kez sorulur, betiğe stdin ile verilir."""
+        if os.getuid() == 0:
             self.calistir(argumanlar, bitince, gecici)
             return
-        parola = self.parola_sor("Bu işlem için " + ETAP_ADMIN + " parolası gerekiyor. Bir kez girmen yeter, "
-                                 "araç parolayı saklar ve bir daha sormaz.")
-        if parola is None:
-            # Kayıtlı parola yok: betik kendi parola penceresini açar
-            self.calistir(argumanlar, bitince, gecici)
-            return
-        yol = self.parola_kaydet(parola)
-        if yol is None:
-            self.calistir(argumanlar, bitince, gecici)
-            return
-        # Betiğe yazılamadı: önce tahtaya kurulu araca kaydedilir, sonra işlem yapılır
-        ek = "--parola-dosya=" + yol
-
-        def sonra():
-            self.parola_var = os.path.isfile(KURULU_YOL) and BETIK == KURULU_YOL
-            self.calistir(argumanlar + [ek], bitince, gecici, temizle=False)
-
-        self.calistir(["--parola-kaydet", ek], bitince=sonra)
-
-    def parola_degistir(self, _):
-        parola = self.parola_sor(ETAP_ADMIN + " parolasını yaz. Parola değiştiyse yenisini gir.")
-        if parola is None:
-            return
-        yol = self.parola_kaydet(parola)
-        if yol is None:
-            self.bilgi("Parola kaydedildi", "Bu dosyaya kaydedildi. Tahtaya kurarken kurulu araca da taşınır.")
-            if os.path.isfile(KURULU_YOL) and BETIK != KURULU_YOL:
-                self.calistir(["--parola-kaydet"])
-        else:
-            self.calistir(["--parola-kaydet", "--parola-dosya=" + yol])
+        if self.parola is None:
+            self.parola = self.parola_sor("Bu işlem için " + ETAP_ADMIN + " parolası gerekiyor. "
+                                          "Parola hiçbir yere kaydedilmez, pencere kapanınca unutulur.")
+        # İptal edilirse betik kendi parola penceresini açar (pkexec)
+        self.calistir(argumanlar, bitince, gecici, parola=self.parola)
 
     def kapanirken(self, _):
-        for g in self.temizlenecek:
-            try:
-                os.remove(g)
-            except OSError:
-                pass
+        self.parola = None
 
     # ---------------- Ortak ----------------
     def tema_degistir(self, _):
@@ -1017,12 +960,12 @@ class Pencere(Gtk.Window):
         return False
 
     def dugmeler(self, acik):
-        for b in (self.kur_btn, self.sifirla_btn, self.fabrika_btn, self.geri_btn, self.parola_btn, self.kanal_kutu):
+        for b in (self.kur_btn, self.sifirla_btn, self.fabrika_btn, self.geri_btn, self.kanal_kutu):
             b.set_sensitive(acik)
         if not acik:
             self.guncelle_btn.set_sensitive(False)
 
-    def calistir(self, argumanlar, bitince=None, gecici=(), temizle=True):
+    def calistir(self, argumanlar, bitince=None, gecici=(), temizle=True, parola=None):
         if self.calisiyor:
             return
         self.calisiyor = True
@@ -1033,8 +976,17 @@ class Pencere(Gtk.Window):
 
         def is_parcacigi():
             try:
-                p = subprocess.Popen(["bash", BETIK, *argumanlar], stdin=subprocess.DEVNULL,
+                # Parola komut satırında değil stdin'de gider (ps ile görünmesin)
+                ek = ["--parola-stdin"] if parola else []
+                p = subprocess.Popen(["bash", BETIK, *argumanlar, *ek],
+                                     stdin=subprocess.PIPE if parola else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                if parola:
+                    try:
+                        p.stdin.write((parola + "\n").encode("utf-8"))
+                        p.stdin.close()
+                    except OSError:
+                        pass
                 for satir in iter(p.stdout.readline, b""):
                     GLib.idle_add(self.yaz, satir.decode("utf-8", "replace").replace("\r", ""))
                 kod = p.wait()
@@ -1144,10 +1096,8 @@ fi
 
 if [ "$#" -eq 0 ] && [ "$(id -u)" -ne 0 ] && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } \
    && command -v python3 >/dev/null 2>&1 && python3 -c 'import gi; gi.require_version("Gtk","3.0"); from gi.repository import Gtk' 2>/dev/null; then
-  PAROLA_VAR=0
-  [ -n "$ETAP_PAROLA" ] && PAROLA_VAR=1
   exec python3 -c "$GUI_KOD" "$(readlink -f "$0")" "$SURUM" "$YER_IMLERI" "$BRANSLAR" "$KLASOR_ADI" "$ANASAYFA_VARSAYILAN" \
-    "$PAROLA_VAR" "$ETAP_ADMIN" "$GUNCELLEME_ADRESLERI" "$KURULU_YOL" "$AYAR_DIZIN"
+    "$ETAP_ADMIN" "$GUNCELLEME_ADRESLERI" "$KURULU_YOL" "$AYAR_DIZIN"
 fi
 
 # ---------- Yardımcılar ----------
@@ -1181,11 +1131,78 @@ print(m.group(1))
 PY
 }
 
-# Parolayı bir betik dosyasının PAROLA bölümüne yazar (boş parola bölümü boşaltır)
-parola_blogu() {
-  local b64=""
-  [ -n "$2" ] && b64="$(printf '%s' "$2" | base64 -w0)"
-  blok_yaz "$1" PAROLA "ETAP_PAROLA_KAYIT='$b64'"
+# ---------- Parola izleri (2.0.x ve öncesinden kalan) ----------
+# Eski sürümler parolayı base64 olarak betik dosyasına yazıyordu (PAROLA bölümü).
+PAROLA_IZ_DESEN="^ETAP_PAROLA_KAYIT='[^']+'"
+PAROLA_IZ_DIZINLER="/usr/local/bin /usr/local/sbin /home /root /tmp /var/tmp /opt /srv /media /run/media"
+# Testlerde gerçek sistem yerine sahte bir kök kullanılabilir
+KOK="${TAHTA_TEST_KOK:-}"
+
+# İçinde parola izi olan dosyaları listeler
+parola_izli_dosyalar() {
+  local d
+  for d in $PAROLA_IZ_DIZINLER; do
+    [ -d "$KOK$d" ] || continue
+    find "$KOK$d" -name .cache -prune -o -type f -size -4M -print0 2>/dev/null \
+      | xargs -0 -r grep -lsIE "$PAROLA_IZ_DESEN" 2>/dev/null
+  done
+  return 0
+}
+
+# Eski sürümlerin bıraktığı parola izlerini siler. Çıktı: silinen/düzeltilen dosyalar.
+parola_temizle() {
+  local f n=0 kurulu yedek
+  kurulu="$KOK$KURULU_YOL"
+  # Eski arayüz parolayı yeniden kaydedebilir: kurulu araç eskiyse bu sürümle değiştirilir
+  if [ -f "$kurulu" ] && [ "$(readlink -f "$0")" != "$(readlink -f "$kurulu")" ]; then
+    local ks
+    ks="$(bash "$kurulu" --saglik 2>/dev/null | tail -1)"
+    if [ -z "$ks" ] || surum_yeni_mi "2.1.0" "$ks"; then
+      local L
+      L="$(blok_oku "$kurulu" LISTELER 2>/dev/null || true)"
+      cp "$(readlink -f "$0")" "$kurulu.yeni"
+      [ -n "$L" ] && blok_yaz "$kurulu.yeni" LISTELER "$L"
+      if bash -n "$kurulu.yeni" && bash "$kurulu.yeni" --saglik >/dev/null 2>&1; then
+        chown --reference="$kurulu" "$kurulu.yeni" 2>/dev/null
+        chmod --reference="$kurulu" "$kurulu.yeni" 2>/dev/null
+        mv -f "$kurulu.yeni" "$kurulu"
+        echo "[OK] Kurulu araç ${ks:-?} -> $SURUM (parolasız sürüm)."
+      else
+        rm -f "$kurulu.yeni"
+        echo "[UYARI] Kurulu araç yenilenemedi, yalnız parola satırı silinecek."
+      fi
+    fi
+  fi
+  # Eski sürümlerin yedekleri: geri alınırsa parola yeniden kaydedilebilir, silinir
+  for yedek in "$kurulu.yedek" "$kurulu.iptal" "$kurulu.yeni"; do
+    [ -f "$yedek" ] || continue
+    ks="$(bash "$yedek" --saglik 2>/dev/null | tail -1)"
+    if [ -z "$ks" ] || surum_yeni_mi "2.1.0" "$ks"; then
+      rm -f "$yedek" && echo "[OK] Eski sürüm yedeği silindi: ${yedek#"$KOK"} (${ks:-?})"
+    fi
+  done
+  # Arayüzün ve su geçişinin geçici dosyaları (açık parola içerebilir)
+  for f in "$KOK"/tmp/tahta-p-* "$KOK"/tmp/tahta-kurulum.*.sh "$KOK"/var/tmp/tahta-p-*; do
+    [ -e "$f" ] || continue
+    [ "$(readlink -f "$f")" = "$(readlink -f "$0")" ] && continue  # şu an çalışan kopya
+    rm -f "$f" && echo "[OK] Geçici dosya silindi: ${f#"$KOK"}"
+  done
+  # Kalan her dosyada parola satırı boşaltılır (USB'ye ya da eve kopyalanmış betikler)
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if sed -i -E "s/$PAROLA_IZ_DESEN/ETAP_PAROLA_KAYIT=''/" "$f"; then
+      n=$((n + 1))
+      echo "[OK] Parola satırı silindi: ${f#"$KOK"}"
+    else
+      echo "[UYARI] Düzeltilemedi: ${f#"$KOK"}"
+    fi
+  done < <(parola_izli_dosyalar)
+  if [ -z "$(parola_izli_dosyalar)" ]; then
+    echo "[OK] Parola izi temizliği bitti ($n dosya düzeltildi)."
+    return 0
+  fi
+  echo "[UYARI] Bazı dosyalarda parola izi kaldı (salt okunur disk?). --parola-izi ile bak."
+  return 1
 }
 
 # Chrome'da yer imlerini doğrudan yer imi çubuğuna yazar (klasörsüz).
@@ -1331,27 +1348,86 @@ chrome_simgeleri() {
   fi
 }
 
-# Arayüz parolayı geçici bir dosyayla da verebilir (betik dosyasına yazılamıyorsa)
+# Arayüz parolayı standart girdiden verir (--parola-stdin). Dosyaya ya da komut satırına yazılmaz.
+ARGLAR=()
+PAROLA_STDIN=0
 for arg in "$@"; do
   case "$arg" in
-    --parola-dosya=*)
-      f="${arg#*=}"
-      if [ -r "$f" ]; then ETAP_PAROLA="$(cat "$f")"; fi ;;
+    --parola-stdin) PAROLA_STDIN=1 ;;
+    --parola-dosya=*|--parola-kaydet) ;;  # 2.0.x arayüzünden kalma, yok sayılır
+    *) ARGLAR+=("$arg") ;;
   esac
 done
+if [ "$PAROLA_STDIN" -eq 1 ]; then
+  IFS= read -r ETAP_PAROLA || true
+fi
+set -- ${ARGLAR[@]+"${ARGLAR[@]}"}
+
+# su ile yönetici hesabına geçip orada sudo ile root olan yardımcı.
+# Parola stdin'den okunur; su sorusuna ve hesap açılınca sudo'ya pty üzerinden verilir.
+SU_KOD='
+import os, pty, shlex, sys
+
+admin, betik, *arglar = sys.argv[1:]
+parola = sys.stdin.readline().rstrip("\n")
+isaret = b"TAHTA_HAZIR"
+# Yönetici hesabında: yankı kapalı, hazır işareti, parolayı oku ve sudo ya ver
+ic = ("stty -echo 2>/dev/null; printf \"%s\\n\" TAHTA_HAZIR; IFS= read -r P; "
+      "printf \"%s\\n\" \"$P\" | sudo -S -p \"\" bash -c " +
+      shlex.quote("exec bash \"$0\" \"$@\" </dev/null") + " " +
+      " ".join(shlex.quote(a) for a in [betik, *arglar]))
+os.environ["LC_ALL"] = "C"
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("su", ["su", "-", admin, "-c", ic])
+
+asama = 0  # 0: su parolası bekleniyor, 1: hazır işareti bekleniyor, 2: çıktı akıyor
+tampon = b""
+gosterildi = 0
+while True:
+    try:
+        veri = os.read(fd, 4096)
+    except OSError:
+        break
+    if not veri:
+        break
+    tampon += veri
+    if asama == 0 and b"assword" in tampon:
+        os.write(fd, (parola + "\n").encode())
+        asama = 1
+        gosterildi = len(tampon)
+        continue
+    if asama == 1:
+        i = tampon.find(isaret, gosterildi)
+        if i < 0:
+            continue
+        os.write(fd, (parola + "\n").encode())
+        asama = 2
+        j = tampon.find(b"\n", i)
+        gosterildi = len(tampon) if j < 0 else j + 1
+    if asama == 2:
+        # Yankı kapanmadıysa bile parola ekrana basılmasın
+        sys.stdout.buffer.write(tampon[gosterildi:].replace(parola.encode(), b"***"))
+        sys.stdout.buffer.flush()
+        gosterildi = len(tampon)
+parola = None
+
+_, durum = os.waitpid(pid, 0)
+kod = os.WEXITSTATUS(durum) if os.WIFEXITED(durum) else 1
+# Parola yanlış ya da hesap yoksa 77: sıradaki hesap denensin
+if asama < 2 and (b"Authentication failure" in tampon or b"does not exist" in tampon):
+    kod = 77
+sys.exit(kod)
+'
 
 # systemd'nin çalıştırdığı otomatik görevler zaten root'tur
 if [ "$(id -u)" -ne 0 ]; then
   # 1) Bu hesapta sudo yetkisi varsa parolayı stdin'den ver, root olarak yeniden başlat
+  #    Root kopyanın girdisi kapatılır: parola sonraki komutlara ulaşmaz.
   if [ -n "$ETAP_PAROLA" ] && printf '%s\n' "$ETAP_PAROLA" | sudo -S -p '' -v 2>/dev/null; then
-    printf '%s\n' "$ETAP_PAROLA" | sudo -S -p '' bash "$0" "$@"
+    printf '%s\n' "$ETAP_PAROLA" | sudo -S -p '' bash -c 'exec bash "$0" "$@" </dev/null' "$0" "$@"
     exit $?
-  fi
-
-  # su ile geçilen yönetici hesabında da sudo olmadıysa burada dur
-  if [ -n "${TAHTA_SU:-}" ]; then
-    echo "[HATA] $(id -un) hesabında sudo alınamadı."
-    exit 1
   fi
 
   # 2) Sudo yetkisi yok (ör. ogretmen): su ile yönetici hesabına geç, orada sudo çalışır.
@@ -1365,51 +1441,13 @@ if [ "$(id -u)" -ne 0 ]; then
         case " $ADAYLAR " in *" $u "*) ;; *) ADAYLAR="$ADAYLAR $u" ;; esac
       done
     done
+    # Yönetici hesabı ogretmen'in dosyasını okuyamayabilir: parolasız bir kopya kullanılır
     GECICI="$(mktemp /tmp/tahta-kurulum.XXXXXX.sh)"
     cp "$0" "$GECICI" && chmod 755 "$GECICI"
-    # Parola geçici dosyadan geldiyse yönetici hesabındaki kopya da bilsin
-    [ -n "$ETAP_PAROLA" ] && parola_blogu "$GECICI" "$ETAP_PAROLA"
     for ADMIN in $ADAYLAR; do
       echo "[BİLGİ] Yönetici yetkisi $ADMIN hesabıyla alınıyor..."
-      python3 - "$ADMIN" "$ETAP_PAROLA" "$GECICI" "$@" <<'PY'
-import os, pty, shlex, sys
-
-admin, parola, betik, *arglar = sys.argv[1:]
-komut = "TAHTA_SU=1 bash " + " ".join(shlex.quote(a) for a in [betik, *arglar])
-os.environ["LC_ALL"] = "C"
-
-pid, fd = pty.fork()
-if pid == 0:
-    os.execvp("su", ["su", "-", admin, "-c", komut])
-
-gonderildi = False
-tampon = b""
-gosterildi = 0
-while True:
-    try:
-        veri = os.read(fd, 4096)
-    except OSError:
-        break
-    if not veri:
-        break
-    tampon += veri
-    if not gonderildi and b"assword" in tampon:
-        os.write(fd, (parola + "\n").encode())
-        gonderildi = True
-        gosterildi = len(tampon)  # parola sorusunu ekrana basma
-        continue
-    if gonderildi:
-        sys.stdout.buffer.write(tampon[gosterildi:])
-        sys.stdout.buffer.flush()
-        gosterildi = len(tampon)
-
-_, durum = os.waitpid(pid, 0)
-kod = os.WEXITSTATUS(durum)
-# Parola yanlış ya da hesap yoksa 77 dön: sıradaki hesap denensin
-if b"Authentication failure" in tampon or b"does not exist" in tampon:
-    kod = 77
-sys.exit(kod)
-PY
+      # Parola python'a da su'ya da standart girdiden gider, komut satırında görünmez
+      printf '%s\n' "$ETAP_PAROLA" | python3 -c "$SU_KOD" "$ADMIN" "$GECICI" "$@"
       SONUC=$?
       if [ "$SONUC" -ne 77 ]; then
         rm -f "$GECICI"
@@ -1420,16 +1458,16 @@ PY
     rm -f "$GECICI"
   fi
 
-  # 3) Kayıtlı parola işe yaramadı: yönetici parolasını pencereyle sor
+  # 3) Parola verilmedi ya da işe yaramadı: yönetici parolasını pencereyle sor
   if { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v pkexec >/dev/null 2>&1; then
-    echo "[BİLGİ] Kayıtlı parola çalışmadı. Açılan pencereye yönetici parolasını yaz."
+    echo "[BİLGİ] Açılan pencereye yönetici parolasını yaz."
     pkexec bash "$(readlink -f "$0")" "$@"
     exit $?
   fi
 
   # 4) Terminalden çalışıyorsa sudo parolayı kendisi sorsun
   if [ -t 0 ]; then
-    echo "[BİLGİ] Kayıtlı parola çalışmadı. Yönetici parolasını yaz."
+    echo "[BİLGİ] Yönetici parolasını yaz."
     sudo bash "$0" "$@"
     exit $?
   fi
@@ -1458,8 +1496,8 @@ for arg in "$@"; do
     --oto-uygula) MOD="oto-uygula" ;;
     --geri-al) MOD="geri-al" ;;
     --kanal=*) MOD="kanal"; KANAL="${arg#*=}" ;;
-    --parola-kaydet) MOD="parola" ;;
-    --parola-dosya=*) ;;  # yukarıda okundu
+    --temizle) MOD="temizle" ;;
+    --parola-izi) MOD="parola-izi" ;;
     --asil-yol=*) ASIL_YOL="${arg#*=}" ;;
     --guncellemesiz) GUNCELLE=0 ;;
     --adimlar=*) ADIMLAR="$(printf '%s' "${arg#*=}" | tr ',' ' ')" ;;
@@ -1680,13 +1718,7 @@ if [ "$MOD" = "guncelle" ]; then
     exit 1
   fi
 
-  # Bu tahtaya ait bilgiler yeni sürüme taşınır: parola ve (yayıncı istemediyse) listeler
-  ESKI_PAROLA="$(blok_oku "$HEDEF" PAROLA 2>/dev/null || true)"
-  if [ -n "$ETAP_PAROLA" ]; then
-    parola_blogu "$T/yeni.sh" "$ETAP_PAROLA"
-  elif [ -n "$ESKI_PAROLA" ]; then
-    blok_yaz "$T/yeni.sh" PAROLA "$ESKI_PAROLA"
-  fi
+  # Bu tahtaya ait listeler (yayıncı istemediyse) yeni sürüme taşınır. Parola taşınmaz.
   case " $OTOMATIK " in
     *" listeler "*) echo "[BİLGİ] Listeler (ana sayfa, yer imleri, branşlar) yeni sürümden alındı." ;;
     *)
@@ -1714,6 +1746,8 @@ if [ "$MOD" = "guncelle" ]; then
   rm -f "$ATLANAN_SURUM"
   echo "[OK] $MEVCUT -> $YENI kuruldu: $HEDEF"
   [ -n "$NOTU" ] && echo "[BİLGİ] Bu sürümde: $NOTU"
+  # Eski sürümden kalan parola izleri (ör. .yedek) temizlenir
+  bash "$HEDEF" --temizle >/dev/null 2>&1 || true
 
   # Yayıncının seçtiği ayarlar tahta açılırken, giriş ekranından önce uygulanır
   if [ "$HEDEF" = "$KURULU_YOL" ]; then
@@ -1770,18 +1804,41 @@ if [ "$MOD" = "kanal" ]; then
   exit 0
 fi
 
-if [ "$MOD" = "parola" ]; then
-  # Buraya gelindiyse parola yetki almaya yetti, yani doğru
-  if [ -z "$ETAP_PAROLA" ]; then
-    echo "[HATA] Parola verilmedi."
-    exit 1
+if [ "$MOD" = "temizle" ]; then
+  echo "== Tahta Ayar $SURUM · parola izi temizliği =="
+  parola_temizle
+  exit $?
+fi
+
+# Denetim: çıkış 0 = iz yok, 2 = iz var. Parola stdin'den verilirse (--parola-stdin)
+# açık ve base64 hali de aranır; dosyalara dokunulmaz.
+if [ "$MOD" = "parola-izi" ]; then
+  echo "== Tahta Ayar $SURUM · parola izi denetimi =="
+  IZ=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    echo "[İZ] Kayıtlı parola satırı: ${f#"$KOK"}"
+    IZ=1
+  done < <(parola_izli_dosyalar)
+  for f in "$KOK"/tmp/tahta-p-* "$KOK"/var/tmp/tahta-p-*; do
+    [ -e "$f" ] && { echo "[İZ] Arayüzün geçici parola dosyası: ${f#"$KOK"}"; IZ=1; }
+  done
+  if [ -n "$ETAP_PAROLA" ]; then
+    for d in $PAROLA_IZ_DIZINLER /etc /var/log /usr/local; do
+      [ -d "$KOK$d" ] || continue
+      # Desenler süreç ikamesiyle verilir: parola komut satırına ve diske yazılmaz
+      grep -rlsIF --exclude-dir=.cache -f <(printf '%s\n%s\n' "$ETAP_PAROLA" "$(printf '%s' "$ETAP_PAROLA" | base64 -w0)") "$KOK$d" 2>/dev/null
+    done | sort -u | while IFS= read -r f; do
+      echo "[İZ] Parolanın kendisi geçiyor: ${f#"$KOK"}"
+    done | grep . && IZ=1
   fi
-  if [ -f "$KURULU_YOL" ]; then
-    parola_blogu "$KURULU_YOL" "$ETAP_PAROLA" && echo "[OK] Parola tahtaya kurulu araca kaydedildi."
-  else
-    echo "[BİLGİ] Araç tahtaya kurulu değil, parola yalnızca arayüzün dosyasında."
+  ETAP_PAROLA=""
+  if [ "$IZ" -eq 0 ]; then
+    echo "[OK] Parola izi yok."
+    exit 0
   fi
-  exit 0
+  echo "[UYARI] Parola izi bulundu. Temizlemek için: sudo tahta-ayar --temizle"
+  exit 2
 fi
 
 # ================= SIFIRLA / FABRİKA =================
@@ -1849,6 +1906,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     echo "[OK] Tahtaya kurulu araç ve otomatik güncelleme kaldırıldı."
   fi
   echo "[OK] Otomatik giriş, tarayıcı ayarları ve tahta adı geri alındı."
+  parola_temizle
 
   if [ "$MOD" = "fabrika" ]; then
     echo
@@ -2247,8 +2305,7 @@ if adim oto; then
     cp "$KURULU_YOL" "$KURULU_YOL.yeni"
     [ "$KAYNAK" != "$KURULU_YOL" ] && echo "[BİLGİ] Tahtada daha yeni bir sürüm ($KURULU_SURUM) kurulu, o korundu."
   fi
-  # Parola ve bu kurulumda kullanılan listeler kurulu kopyaya yazılır
-  [ -n "$ETAP_PAROLA" ] && parola_blogu "$KURULU_YOL.yeni" "$ETAP_PAROLA"
+  # Bu kurulumda kullanılan listeler kurulu kopyaya yazılır (parola yazılmaz)
   blok_yaz "$KURULU_YOL.yeni" LISTELER "$(liste_blogu)"
   if bash -n "$KURULU_YOL.yeni" && bash "$KURULU_YOL.yeni" --saglik >/dev/null 2>&1; then
     chown root:root "$KURULU_YOL.yeni"
@@ -2331,6 +2388,9 @@ EOF
 else
   echo "[ATLANDI] Aracı tahtaya kurma"
 fi
+
+# ---------- Eski sürümlerden kalan parola izleri ----------
+parola_temizle
 
 # ---------- Bitti ----------
 echo

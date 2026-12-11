@@ -130,9 +130,10 @@ esac
 anahtar_gerekli
 git pull -q --rebase
 
-if ! grep -qx "ETAP_PAROLA_KAYIT=''" "$KAYNAK"; then
+# 2.1.0'dan beri betik parola saklamaz. Eski bir kopyadan parola satırı gelirse yayınlanmaz.
+if grep -qE "^ETAP_PAROLA_KAYIT='[^']+'" "$KAYNAK"; then
   echo "[HATA] $KAYNAK içinde kayıtlı bir parola var. Repo herkese açık, yayınlanmadı."
-  echo "Parola satırını şöyle yap ve tekrar dene:  ETAP_PAROLA_KAYIT=''"
+  echo "Parola satırını silip tekrar dene."
   exit 1
 fi
 
