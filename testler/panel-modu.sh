@@ -1,0 +1,106 @@
+#!/bin/bash
+# Tahta Ayar · panel yolu ve mod algılama testi (sahte kök dizinde)
+# Kullanım: sudo bash testler/panel-modu.sh
+#   Sistem dosyalarına yazmaz; yalnız kayıt dosyasına (/var/log/tahta-kurulum.log) ekler.
+# © 2026-2027 Mehmet Karadeniz
+set -u
+BETIK="$(cd "$(dirname "$0")/.." && pwd)/tahta-kurulum.sh"
+[ "$(id -u)" -eq 0 ] || { echo "root gerekir: sudo bash $0"; exit 1; }
+KOK="$(mktemp -d)"
+trap '[ -n "${TUT:-}" ] || rm -rf "$KOK"' EXIT
+export TAHTA_TEST_KOK="$KOK"
+GECTI=0; KALDI=0
+dogrula() { if eval "$2"; then echo "  [GEÇTİ] $1"; GECTI=$((GECTI+1)); else echo "  [KALDI] $1"; KALDI=$((KALDI+1)); fi; }
+# JSON alanı: alan "a.b" -> değer (yoksa boş)
+alan() { python3 -c 'import json,sys
+v=json.loads(sys.argv[1])
+for k in sys.argv[2].split("."): v=v.get(k) if isinstance(v,dict) else None
+print("" if v is None else (json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict,bool)) else v))' "$1" "$2"; }
+tek_satir_json() { [ "$(printf '%s\n' "$1" | wc -l)" -eq 1 ] && python3 -c 'import json,sys; json.loads(sys.argv[1])' "$1" 2>/dev/null; }
+
+echo "== 1) --durum: salt okunur, root gerekmez =="
+CIKTI="$(setpriv --reuid=65534 --regid=65534 --clear-groups bash "$BETIK" --durum 2>&1)"; RC=$?
+dogrula "root olmadan çalıştı (rc=0)" '[ "$RC" -eq 0 ]'
+dogrula "tek satır geçerli JSON" 'tek_satir_json "$CIKTI"'
+dogrula "mod tek-basina (kilit yok)" '[ "$(alan "$CIKTI" mod)" = tek-basina ]'
+dogrula "sürüm alanı var" '[ -n "$(alan "$CIKTI" surum)" ]'
+mkdir -p "$KOK/opt/tahta-kilit"
+CIKTI="$(bash "$BETIK" --durum)"
+dogrula "mod yonetilen (/opt/tahta-kilit var)" '[ "$(alan "$CIKTI" mod)" = yonetilen ]'
+rmdir "$KOK/opt/tahta-kilit"
+
+echo "== 2) --esitle: yönetilen modda eski kalıntılar silinir =="
+mkdir -p "$KOK/etc/lightdm/lightdm.conf.d" "$KOK/etc/systemd/system" "$KOK/var/lib/tahta-kurulum" "$KOK/opt/tahta-kilit"
+L50="$KOK/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf"
+L99="$KOK/etc/lightdm/lightdm.conf.d/99-tahta-kilit.conf"
+printf '[Seat:*]\nautologin-user=ogretmen\n' > "$L50"
+printf '[Seat:*]\nautologin-user=ogretmen\n' > "$L99"
+for f in tahta-ayar-guncelle.timer tahta-ayar-guncelle.service tahta-ayar-uygula.service; do : > "$KOK/etc/systemd/system/$f"; done
+echo chrome > "$KOK/var/lib/tahta-kurulum/bekleyen-ayar"
+CIKTI="$(bash "$BETIK" --durum)"
+dogrula "durum eski zamanlayıcıyı görüyor" '[ "$(alan "$CIKTI" ayarlar.eski_zamanlayici)" = true ]'
+CIKTI="$(bash "$BETIK" --esitle=panel)"; RC=$?
+dogrula "rc=0, tek satır JSON" '[ "$RC" -eq 0 ] && tek_satir_json "$CIKTI"'
+dogrula "sonuc tamam" '[ "$(alan "$CIKTI" sonuc)" = tamam ]'
+dogrula "betiğin 50 dosyası silindi" '[ ! -e "$L50" ]'
+dogrula "kilidin 99 dosyası duruyor" '[ -e "$L99" ]'
+dogrula "zamanlayıcı ve servisler silindi" '! ls "$KOK"/etc/systemd/system/tahta-ayar-* >/dev/null 2>&1'
+dogrula "bekleyen ayar işareti silindi" '[ ! -e "$KOK/var/lib/tahta-kurulum/bekleyen-ayar" ]'
+dogrula "kurulum yolu panel kaydedildi" '[ "$(cat "$KOK/var/lib/tahta-kurulum/kurulum-yolu")" = panel ]'
+CIKTI="$(bash "$BETIK" --durum)"
+dogrula "durum: kurulum_yolu panel" '[ "$(alan "$CIKTI" kurulum_yolu)" = panel ]'
+dogrula "durum: otomatik giriş kaynağı kilit" '[ "$(alan "$CIKTI" ayarlar.otomatik_giris_kaynagi)" = kilit ]'
+dogrula "durum: son uygulama esitle" '[ "$(alan "$CIKTI" son_uygulama.islem)" = esitle ]'
+
+echo "== 3) --esitle: tek başına modda betiğin otomatik girişi kalır =="
+rm -rf "$KOK/opt/tahta-kilit" "$L99"
+printf '[Seat:*]\nautologin-user=ogretmen\n' > "$L50"
+CIKTI="$(bash "$BETIK" --esitle)"
+dogrula "sonuc tamam" '[ "$(alan "$CIKTI" sonuc)" = tamam ]'
+dogrula "50 dosyası duruyor" '[ -e "$L50" ]'
+CIKTI="$(bash "$BETIK" --durum)"
+dogrula "durum: kaynak betik" '[ "$(alan "$CIKTI" ayarlar.otomatik_giris_kaynagi)" = betik ]'
+
+echo "== 4) Geçersiz seçenekler JSON hata verir =="
+for a in --sifirla=her-sey --esitle=uzaktan; do
+  CIKTI="$(bash "$BETIK" "$a")"; RC=$?
+  dogrula "$a -> rc=1, sonuc hata" '[ "$RC" -eq 1 ] && [ "$(alan "$CIKTI" sonuc)" = hata ]'
+done
+
+echo "== 5) Yer imi doğrulaması (panel JSON) =="
+UZUN="$(python3 -c 'import json; print(json.dumps([{"ad":"A%d"%i,"url":"https://a.example/%d"%i} for i in range(31)]))')"
+UZUN_AD="$(python3 -c 'import json; print(json.dumps([{"ad":"x"*61,"url":"https://a.example"}]))')"
+while IFS= read -r ornek; do
+  CIKTI="$(bash "$BETIK" --yer-imleri="$ornek")"; RC=$?
+  dogrula "reddedildi: ${ornek:0:50}" '[ "$RC" -eq 1 ] && [ "$(alan "$CIKTI" sonuc)" = hata ] && [ -n "$(alan "$CIKTI" hatalar)" ]'
+done <<ORNEKLER
+[{"ad":"EBA","url":"http://www.eba.gov.tr"}]
+[{"ad":"EBA","url":"javascript:alert(1)"}]
+[{"ad":"EBA","url":"https://www.eba.gov.tr x"}]
+[{"ad":"EBA","url":"https://a.example/\$(id)'"}]
+[{"ad":"E|BA","url":"https://www.eba.gov.tr"}]
+[{"ad":"","url":"https://www.eba.gov.tr"}]
+[{"ad":"EBA","url":"https://www.eba.gov.tr","komut":"rm"}]
+[{"ad":"EBA"}]
+{"ad":"EBA","url":"https://www.eba.gov.tr"}
+[bozuk
+$UZUN
+$UZUN_AD
+ORNEKLER
+printf 'EBA|https://www.eba.gov.tr\n' > "$KOK/imler.txt"
+CIKTI="$(bash "$BETIK" --yer-imleri="@$KOK/imler.txt")"; RC=$?
+dogrula "panelde düz metin liste reddedildi" '[ "$RC" -eq 1 ] && [ "$(alan "$CIKTI" sonuc)" = hata ]'
+
+echo "== 6) --uygula: beyaz liste dışındaki adımlar ve tahta adı atlanır =="
+CIKTI="$(bash "$BETIK" --uygula --adimlar=guncelle,giris,oto --tahta-adi=deneme)"; RC=$?
+dogrula "rc=0, tek satır JSON" '[ "$RC" -eq 0 ] && tek_satir_json "$CIKTI"'
+dogrula "islem uygula" '[ "$(alan "$CIKTI" islem)" = uygula ]'
+dogrula "hiçbir adım çalışmadı" '[ "$(alan "$CIKTI" adimlar)" = "[]" ]'
+dogrula "uyarıda atlanan adımlar" 'alan "$CIKTI" uyarilar | grep -q "guncelle" && alan "$CIKTI" uyarilar | grep -q "oto"'
+dogrula "uyarıda tahta adı" 'alan "$CIKTI" uyarilar | grep -q "Tahta adı"'
+dogrula "hostname değişmedi" '[ "$(hostname)" != deneme ]'
+dogrula "son-uygulama.json yazıldı" '[ "$(alan "$(cat "$KOK/var/lib/tahta-kurulum/son-uygulama.json")" islem)" = uygula ]'
+
+echo
+echo "Sonuç: $GECTI geçti, $KALDI kaldı."
+[ "$KALDI" -eq 0 ]

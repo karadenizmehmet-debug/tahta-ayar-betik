@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.1.0"
+SURUM="2.2.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -10,7 +10,7 @@ SURUM="2.1.0"
 #   bash tahta-kurulum.sh --kur ogretmen https://...  -> farklı kullanıcı / ana sayfa
 #   bash tahta-kurulum.sh --kur --guncellemesiz   -> sistem güncellemesini atla
 #   bash tahta-kurulum.sh --kur --adimlar=chrome,firefox,saat  -> yalnızca seçilen adımlar
-#        (adımlar: guncelle chrome firefox varsayilan giris klasor temizlik saat kayit)
+#        (adımlar: guncelle chrome firefox varsayilan klasor temizlik saat kayit oto)
 #   bash tahta-kurulum.sh --kur --tahta-adi=tahta-6a  -> tahta adını değiştir
 #   bash tahta-kurulum.sh --sifirla               -> sadece bu betiğin ayarlarını geri al
 #   bash tahta-kurulum.sh --fabrika               -> bu betiğin ayarları + masaüstü/görev
@@ -19,17 +19,28 @@ SURUM="2.1.0"
 #   bash tahta-kurulum.sh --geri-al               -> kurulu aracı önceki sürüme döndür
 #   bash tahta-kurulum.sh --kanal=deneme|kararli  -> güncelleme kanalını seç
 #   bash tahta-kurulum.sh --saglik                -> betik sağlam mı (sürümü yazar)
+#   bash tahta-kurulum.sh --temizle | --parola-izi -> eski sürümlerin parola izleri (2.1.0)
 #
-# Kendini güncelleme:
-#   "oto" adımı aracı /usr/local/bin/tahta-ayar olarak kurar ve günlük denetimi açar.
-#   Yeni sürüm yalnızca imzası bu betikteki açık anahtarla doğrulanırsa kurulur.
-#   Yayıncının seçtiği ayar grupları tahta açılırken, giriş ekranından önce uygulanır.
+# Panel yolu (kilit uygulamasının root yardımcısı çağırır, 2.2.0). Çıktı tek satır JSON:
+#   tahta-ayar --uygula [--adimlar=chrome,firefox,varsayilan,klasor,temizlik,saat]
+#   tahta-ayar --yer-imleri='[{"ad":"EBA","url":"https://www.eba.gov.tr"}]'  (ya da =@dosya)
+#   tahta-ayar --durum                            -> salt okunur, root gerekmez
+#   tahta-ayar --sifirla=betik | --sifirla=fabrika
+#   Panel yolunda sistem güncellemesi, tahta adı (hostname) ve araç kurulumu yapılmaz.
+#
+# İki mod (2.2.0), kendiliğinden algılanır, sorulmaz:
+#   Yönetilen  : /opt/tahta-kilit var. Otomatik girişi kilit yapar (99-tahta-kilit.conf),
+#                betik 50-... dosyası yazmaz. Betik yalnız panelden güncellenir.
+#   Tek başına : kilit yok. Betik USB'den arayüzle kurulur, otomatik girişi kendisi ayarlar,
+#                güncelleme USB'den yapılır.
+#   Güncelleme zamanlayıcısı iki modda da yoktur. Eski kurulumlarda silinir.
+#   bash tahta-kurulum.sh --esitle[=panel|usb]   -> moda göre otomatik girişi düzelt (JSON).
+#     Kilit kurulunca ve kaldırılınca kilit bunu çağırır. =panel/=usb kurulum yolunu kaydeder.
 #
 # Kurulumda yapılanlar (tüm kullanıcılar için):
 #   - Önce sistem güncellemesi (ETAP kurulum belgesinin önerdiği ilk adım, isteğe bağlı)
 #   - Chrome/Chromium: uBlock Origin Lite, ana sayfa düğmesi + adresi, yer imleri doğrudan çubukta
 #   - Firefox: uBlock Origin, ana sayfa, yer imleri doğrudan çubukta
-#   - ogretmen kullanıcısına otomatik giriş
 #   - ogretmen masaüstüne "Öğretmen Dosyaları" klasörü ve branş klasörleri
 #   - Varsayılan tarayıcı Chrome
 #   - Bakım: disk temizliği, saat eşitleme, kayıt dosyası (/var/log/tahta-kurulum.log), tahta adı
@@ -109,12 +120,12 @@ ADIMLAR = [
     ("chrome", "Chrome ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
     ("firefox", "Firefox ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
     ("varsayilan", "Varsayılan tarayıcı Chrome olsun", True),
-    ("giris", "ogretmen hesabına otomatik giriş", True),
+    ("giris", "ogretmen hesabına otomatik giriş (kilit kurulu değilse)", True),
     ("klasor", "Masaüstüne Öğretmen Dosyaları klasörü", True),
     ("temizlik", "Disk temizliği (çöp kutusu, önbellek, eski kayıtlar)", True),
     ("saat", "Saati eşitle", True),
     ("kayit", "İşlemleri kayıt dosyasına yaz (/var/log/tahta-kurulum.log)", True),
-    ("oto", "Aracı tahtaya kur, otomatik güncellemeyi aç", True),
+    ("oto", "Aracı tahtaya kur (etapadmin menüsünde görünür)", True),
 ]
 TR_HARF = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
@@ -622,14 +633,20 @@ class Pencere(Gtk.Window):
             else:
                 S.append((no, "Firefox ayarları", "uygulanmamış"))
 
-        # Otomatik giriş
-        m = dosya_oku("/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf")
+        # Mod: kilit kuruluysa otomatik giriş kilidin dosyasında, değilse betiğin
+        yonetilen = os.path.isdir("/opt/tahta-kilit")
+        S.append((bilgi, "Mod", "yönetilen (kilit kurulu, panelden güncellenir)" if yonetilen
+                  else "tek başına (kilit yok, USB'den güncellenir)"))
+        yol = (dosya_oku(os.path.join(DURUM_DIZIN, "kurulum-yolu")) or "").strip()
+        S.append((bilgi, "Kurulum yolu", {"panel": "panel", "usb": "USB"}.get(yol, "bilinmiyor")))
+        m = dosya_oku("/etc/lightdm/lightdm.conf.d/99-tahta-kilit.conf" if yonetilen
+                      else "/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf")
         kul = None
         for s in (m or "").splitlines():
             if s.strip().startswith("autologin-user="):
                 kul = s.split("=", 1)[1].strip()
         if not kul:
-            S.append((no, "Otomatik giriş", "ayarlanmamış"))
+            S.append((bilinmez if yonetilen else no, "Otomatik giriş", "kilit dosyasında yok" if yonetilen else "ayarlanmamış"))
         else:
             try:
                 import pwd
@@ -693,21 +710,18 @@ class Pencere(Gtk.Window):
         # Kendini güncelleme
         ks = kurulu_surum()
         S.append((ok if ks else no, "Tahtaya kurulu araç", ("sürüm " + ks + " · " + KURULU_YOL) if ks else "kurulu değil"))
+        S.append((bilgi, "Güncelleme", ("panelden" if yonetilen else "USB'den yeni sürümle Kur") + " · kanal: "
+                  + ("deneme" if kanal_oku() == "deneme" else "kararlı")))
         try:
-            zaman = subprocess.run(["systemctl", "is-enabled", "tahta-ayar-guncelle.timer"], capture_output=True,
-                                   text=True, timeout=5).stdout.strip()
+            su = json.loads(dosya_oku(os.path.join(DURUM_DIZIN, "son-uygulama.json")) or "{}")
         except Exception:
-            zaman = ""
-        if zaman == "enabled":
-            S.append((ok, "Otomatik güncelleme", "açık · kanal: " + ("deneme" if kanal_oku() == "deneme" else "kararlı")))
-        else:
-            S.append((no, "Otomatik güncelleme", "kapalı"))
+            su = {}
+        if su.get("zaman"):
+            S.append((ok if su.get("sonuc") == "tamam" else bilinmez if su.get("sonuc") == "uyari" else no,
+                      "Son uygulama", "%s · %s · %s" % (su.get("islem", "?"), su.get("sonuc", "?"), su.get("zaman"))))
         son = (dosya_oku(os.path.join(DURUM_DIZIN, "son-guncelleme")) or "").strip()
         if son:
             S.append((bilgi, "Son güncelleme", son))
-        bek = (dosya_oku(os.path.join(DURUM_DIZIN, "bekleyen-ayar")) or "").strip()
-        if bek:
-            S.append((bilgi, "Bekleyen ayarlar", bek + " (tahta yeniden açılınca uygulanacak)"))
         S.append((ok, "Yönetici parolası", "saklanmaz, pencere açıldıktan sonraki ilk işlemde sorulur"))
 
         if os.path.exists("/var/lib/tahta-kurulum/fabrika"):
@@ -1065,7 +1079,7 @@ class Pencere(Gtk.Window):
 
     def sifirla(self, _):
         if self.soru("Bu betiğin ayarları kaldırılsın mı?",
-                     "Tarayıcı ayarları ve otomatik giriş kaldırılır. " + KLASOR_ADI + " klasörüne dokunulmaz."):
+                     "Tarayıcı ayarları kaldırılır. Kilit kurulu değilse otomatik giriş de kapanır. " + KLASOR_ADI + " klasörüne dokunulmaz."):
             self.yetkili_calistir(["--sifirla"], bitince=self.guncelleme_denetle)
 
     def fabrika(self, _):
@@ -1112,8 +1126,17 @@ m = re.search(r"^# >>> %s >>>\n.*?^# <<< %s <<<$" % (ad, ad), s, re.S | re.M)
 if not m:
     sys.exit("[HATA] %s içinde %s bölümü yok" % (yol, ad))
 yeni = s[:m.start()] + "# >>> %s >>>\n%s\n# <<< %s <<<" % (ad, os.environ["BLOK_ICERIK"], ad) + s[m.end():]
-with open(yol, "w", encoding="utf-8") as f:
+# Yeni dosyaya yazılıp yerine taşınır: o an çalışan betik eski dosyayı okumaya devam eder
+st = os.stat(yol)
+gecici = yol + ".blok"
+with open(gecici, "w", encoding="utf-8") as f:
     f.write(yeni)
+os.chmod(gecici, st.st_mode & 0o7777)
+try:
+    os.chown(gecici, st.st_uid, st.st_gid)
+except OSError:
+    pass
+os.replace(gecici, yol)
 PY
 }
 
@@ -1351,9 +1374,11 @@ chrome_simgeleri() {
 # Arayüz parolayı standart girdiden verir (--parola-stdin). Dosyaya ya da komut satırına yazılmaz.
 ARGLAR=()
 PAROLA_STDIN=0
+SALT_OKU=0
 for arg in "$@"; do
   case "$arg" in
     --parola-stdin) PAROLA_STDIN=1 ;;
+    --durum) SALT_OKU=1; ARGLAR+=("$arg") ;;
     --parola-dosya=*|--parola-kaydet) ;;  # 2.0.x arayüzünden kalma, yok sayılır
     *) ARGLAR+=("$arg") ;;
   esac
@@ -1421,8 +1446,8 @@ if asama < 2 and (b"Authentication failure" in tampon or b"does not exist" in ta
 sys.exit(kod)
 '
 
-# systemd'nin çalıştırdığı otomatik görevler zaten root'tur
-if [ "$(id -u)" -ne 0 ]; then
+# Root yardımcı (kilit) zaten root'tur. --durum salt okunur, yetki istemez.
+if [ "$(id -u)" -ne 0 ] && [ "$SALT_OKU" -eq 0 ]; then
   # 1) Bu hesapta sudo yetkisi varsa parolayı stdin'den ver, root olarak yeniden başlat
   #    Root kopyanın girdisi kapatılır: parola sonraki komutlara ulaşmaz.
   if [ -n "$ETAP_PAROLA" ] && printf '%s\n' "$ETAP_PAROLA" | sudo -S -p '' -v 2>/dev/null; then
@@ -1476,41 +1501,142 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
+# Yer imi kaynağını "Ad|Adres" satırlarına çevirir. $1: JSON metni, @dosya ya da dosya yolu.
+# $2=1 (panel): yalnız JSON ve https kabul edilir. Hata olursa açıklamayı yazar, 1 döner.
+yer_imleri_coz() {
+  python3 - "$1" "$2" <<'PY'
+import json, re, sys
+from urllib.parse import urlsplit
+kaynak, panel = sys.argv[1], sys.argv[2] == "1"
+def hata(m):
+    print(m); sys.exit(1)
+if kaynak.lstrip().startswith("["):
+    metin = kaynak
+else:
+    yol = kaynak[1:] if kaynak.startswith("@") else kaynak
+    try:
+        with open(yol, encoding="utf-8") as f:
+            metin = f.read(65536)
+    except OSError:
+        hata("Yer imi dosyası okunamadı.")
+KONTROL = re.compile(r"[\x00-\x1f\x7f|]")
+if metin.lstrip().startswith("["):
+    try:
+        liste = json.loads(metin)
+    except ValueError:
+        hata("Yer imi JSON'u bozuk.")
+    if not isinstance(liste, list):
+        hata("Yer imleri bir liste olmalı.")
+    if len(liste) > 30:
+        hata("En çok 30 yer imi olabilir.")
+    satirlar = []
+    for i, o in enumerate(liste, 1):
+        if not isinstance(o, dict) or set(o) - {"ad", "url"}:
+            hata("%d. yer imi yalnız 'ad' ve 'url' içermeli." % i)
+        ad, url = o.get("ad"), o.get("url")
+        if not isinstance(ad, str) or not isinstance(url, str):
+            hata("%d. yer iminde ad ya da url yok." % i)
+        ad = ad.strip()
+        if not 1 <= len(ad) <= 60 or KONTROL.search(ad):
+            hata("%d. yer iminin adı 1-60 karakter olmalı, | içermemeli." % i)
+        if len(url) > 500 or re.search(r"[\s\x00-\x1f\x7f|'\"<>\\]", url):
+            hata("%d. yer iminin adresi geçersiz." % i)
+        u = urlsplit(url)
+        if u.scheme != "https" or not u.hostname or "." not in u.hostname:
+            hata("%d. yer iminin adresi https:// ile başlamalı." % i)
+        satirlar.append(ad + "|" + url)
+    print("\n".join(satirlar))
+elif panel:
+    hata("Panelden gelen yer imleri JSON olmalı.")
+else:
+    print(metin.strip())
+PY
+}
+
 # ---------- Parametreler ----------
 MOD="kur"
 GUNCELLE=1
 # Kurulum adımları. Arayüzde her biri ayrı seçilir.
 ADIMLAR="guncelle chrome firefox varsayilan giris klasor temizlik saat kayit oto"
+ADIMLAR_VERILDI=0
 TAHTA_ADI=""
 KANAL=""
 OTO=0
 ASIL_YOL=""
 KONUMSAL=()
+# Panel yolu: makine okunur JSON çıktı, yalnız beyaz listedeki adımlar
+JSON=0
+PANEL=0
+MOD_VERILDI=0
+YER_IMI_KAYNAK=""
+KURULUM_YOLU=""
+PANEL_ADIMLARI="chrome firefox varsayilan klasor temizlik saat"
+PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
-    --kur) MOD="kur" ;;
-    --sifirla) MOD="sifirla" ;;
-    --fabrika) MOD="fabrika" ;;
-    --guncelle) MOD="guncelle" ;;
-    --guncelle-oto) MOD="guncelle"; OTO=1 ;;
-    --oto-uygula) MOD="oto-uygula" ;;
-    --geri-al) MOD="geri-al" ;;
+    --kur) MOD="kur"; MOD_VERILDI=1 ;;
+    --uygula) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --durum) MOD="durum"; MOD_VERILDI=1 ;;
+    --sifirla) MOD="sifirla"; MOD_VERILDI=1 ;;
+    --sifirla=betik) MOD="sifirla"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --sifirla=fabrika) MOD="fabrika"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --sifirla=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --fabrika) MOD="fabrika"; MOD_VERILDI=1 ;;
+    --guncelle) MOD="guncelle"; MOD_VERILDI=1 ;;
+    --guncelle-oto) MOD="guncelle"; MOD_VERILDI=1; OTO=1 ;;
+    --geri-al) MOD="geri-al"; MOD_VERILDI=1 ;;
+    --esitle) MOD="esitle"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --esitle=panel|--esitle=usb) MOD="esitle"; MOD_VERILDI=1; JSON=1; PANEL=1; KURULUM_YOLU="${arg#*=}" ;;
+    --esitle=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --kanal=*) MOD="kanal"; KANAL="${arg#*=}" ;;
     --temizle) MOD="temizle" ;;
     --parola-izi) MOD="parola-izi" ;;
     --asil-yol=*) ASIL_YOL="${arg#*=}" ;;
     --guncellemesiz) GUNCELLE=0 ;;
-    --adimlar=*) ADIMLAR="$(printf '%s' "${arg#*=}" | tr ',' ' ')" ;;
+    --adimlar=*) ADIMLAR="$(printf '%s' "${arg#*=}" | tr ',' ' ')"; ADIMLAR_VERILDI=1 ;;
     --tahta-adi=*) TAHTA_ADI="${arg#*=}" ;;
-    --yer-imleri=*)
-      f="${arg#*=}"
-      if [ -r "$f" ]; then YER_IMLERI="$(cat "$f")"; else echo "[UYARI] Okunamadı: $f, varsayılan yer imleri kullanılıyor."; fi ;;
+    --yer-imleri=*) YER_IMI_KAYNAK="${arg#*=}" ;;
     --branslar=*)
       f="${arg#*=}"
       if [ -r "$f" ]; then BRANSLAR="$(cat "$f")"; else echo "[UYARI] Okunamadı: $f, varsayılan branşlar kullanılıyor."; fi ;;
     *) KONUMSAL+=("$arg") ;;
   esac
 done
+# Tek başına --yer-imleri=... panelden gelir: listeyi kaydet, yalnız tarayıcılara uygula
+if [ -n "$YER_IMI_KAYNAK" ] && [ "$MOD_VERILDI" -eq 0 ]; then
+  MOD="yer-imleri"; JSON=1; PANEL=1
+fi
+PANEL_UYARI=""
+if [ "$PANEL" -eq 1 ]; then
+  # Panel yolu sabittir: kullanıcı ogretmen, ana sayfa listeden, tahta adı değişmez
+  KONUMSAL=()
+  if [ -n "$TAHTA_ADI" ]; then
+    PANEL_UYARI="Tahta adı panel yolunda değiştirilmez (görünen ad kilit uygulamasında)."
+    TAHTA_ADI=""
+  fi
+  if [ "$MOD" = "yer-imleri" ]; then
+    ADIMLAR="chrome firefox kayit"
+  elif [ "$MOD" = "kur" ]; then
+    [ "$ADIMLAR_VERILDI" -eq 1 ] || ADIMLAR="$PANEL_VARSAYILAN"
+    A=""
+    for a in $ADIMLAR; do
+      case " $PANEL_ADIMLARI " in
+        *" $a "*) A="$A $a" ;;
+        *) PANEL_UYARI="${PANEL_UYARI:+$PANEL_UYARI }Panel yolunda izinli olmayan adım atlandı: $a." ;;
+      esac
+    done
+    ADIMLAR="${A# } kayit"
+  fi
+fi
+# Yer imleri: GUI'den "Ad|Adres" satırlı dosya, panelden JSON (satır içi ya da @dosya)
+YER_IMI_HATA=""
+if [ -n "$YER_IMI_KAYNAK" ]; then
+  if Y="$(yer_imleri_coz "$YER_IMI_KAYNAK" "$PANEL")"; then
+    YER_IMLERI="$Y"
+  else
+    YER_IMI_HATA="$Y"
+  fi
+fi
 # Yer imi listesini temizle: yalnızca "Ad|http(s)://..." biçimindeki satırlar kalır
 YER_IMLERI="$(printf '%s\n' "$YER_IMLERI" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;s/[[:space:]]*|[[:space:]]*/|/' | grep -E '^[^|]+\|https?://' || true)"
 KULLANICI="${KONUMSAL[0]:-ogretmen}"
@@ -1552,14 +1678,232 @@ UYGULA_SERVIS="/etc/systemd/system/tahta-ayar-uygula.service"
 BEKLEYEN_AYAR="$DURUM_DIZIN/bekleyen-ayar"
 SON_GUNCELLEME="$DURUM_DIZIN/son-guncelleme"
 ATLANAN_SURUM="$DURUM_DIZIN/atlanan-surum"
-# Otomatik uygulanabilecek ayar grupları (sistem güncellemesi ve sıfırlama asla otomatik olmaz)
-OTO_IZINLI="chrome firefox varsayilan giris klasor temizlik saat"
+SON_UYGULAMA="$DURUM_DIZIN/son-uygulama.json"
+# Otomatik giriş kilit uygulamasının dosyasındadır (2.2.0)
+KILIT_LIGHTDM="/etc/lightdm/lightdm.conf.d/99-tahta-kilit.conf"
+KILIT_DIZIN="/opt/tahta-kilit"
+KURULUM_YOLU_DOSYA="$DURUM_DIZIN/kurulum-yolu"
+# Tek başına kurulumda otomatik giriş seçildiyse işaret kalır: kilit kaldırılınca geri açılır
+OTO_GIRIS_ISARET="$DURUM_DIZIN/oto-giris"
+# Yönetilen mod: kilit uygulaması kurulu
+yonetilen_mi() { [ -d "$KOK$KILIT_DIZIN" ]; }
 
-# Kayıt dosyası: sıfırlamalar her zaman, kurulum "kayit" adımı seçiliyse yazılır
-if { [ "$MOD" != "kur" ] && [ "$MOD" != "oto-uygula" ]; } || adim kayit; then
+# ---------- Durum (salt okunur, JSON) ----------
+if [ "$MOD" = "durum" ]; then
+  KURULU_SURUM="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
+  PAROLA_IZI_KURULU=0
+  for f in "$KOK$KURULU_YOL" "$KOK$KURULU_YOL.yedek" "$KOK$KURULU_YOL.iptal"; do
+    [ -r "$f" ] && grep -qE "$PAROLA_IZ_DESEN" "$f" 2>/dev/null && PAROLA_IZI_KURULU=1
+  done
+  CHROME_VAR=0; FIREFOX_VAR=0
+  for d in $CHROME_DIZINLERI; do [ -f "$KOK$d/$CHROME_DOSYA" ] && CHROME_VAR=1; done
+  for f in $FIREFOX_DOSYALARI; do [ -f "$KOK$f" ] && grep -q 'uBlock0@raymondhill.net' "$KOK$f" 2>/dev/null && FIREFOX_VAR=1; done
+  D_SURUM="$SURUM" D_KURULU="$KURULU_SURUM" D_IZ="$PAROLA_IZI_KURULU" D_CHROME="$CHROME_VAR" D_FIREFOX="$FIREFOX_VAR" \
+  D_ANASAYFA="$ANASAYFA_VARSAYILAN" D_IMLER="$YER_IMLERI" D_SON="$KOK$SON_UYGULAMA" \
+  D_LIGHTDM50="$KOK$LIGHTDM_CONF" D_KILIT="$KOK$KILIT_LIGHTDM" D_ZAMAN="$KOK$GUNCELLE_ZAMAN" D_UYGULA="$KOK$UYGULA_SERVIS" \
+  D_KANAL="$KOK$AYAR_DIZIN/kanal" D_MOD="$(yonetilen_mi && echo yonetilen || echo tek-basina)" \
+  D_YOL="$KOK$KURULUM_YOLU_DOSYA" python3 - <<'PY'
+import json, os, socket
+e = os.environ
+def oku(y):
+    try:
+        with open(y, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+try:
+    son = json.loads(oku(e["D_SON"]) or "null")
+except ValueError:
+    son = None
+imler = []
+for s in e["D_IMLER"].splitlines():
+    if "|" in s:
+        ad, url = s.split("|", 1)
+        imler.append({"ad": ad, "url": url})
+def oto_kul(y):
+    return next((s.split("=", 1)[1].strip() for s in (oku(y) or "").splitlines()
+                 if s.strip().startswith("autologin-user=")), None)
+oto_kilit, oto_betik = oto_kul(e["D_KILIT"]), oto_kul(e["D_LIGHTDM50"])
+oto = oto_kilit or oto_betik
+yol = (oku(e["D_YOL"]) or "").strip()
+print(json.dumps({
+    "islem": "durum",
+    "sonuc": "tamam",
+    "surum": e["D_SURUM"],
+    "kurulu_surum": e["D_KURULU"] or None,
+    "mod": e["D_MOD"],
+    "kurulum_yolu": yol if yol in ("panel", "usb") else None,
+    "son_uygulama": son,
+    "ayarlar": {
+        "chrome": e["D_CHROME"] == "1",
+        "firefox": e["D_FIREFOX"] == "1",
+        "otomatik_giris": oto,
+        "otomatik_giris_kaynagi": "kilit" if oto_kilit else ("betik" if oto_betik else None),
+        "eski_zamanlayici": os.path.exists(e["D_ZAMAN"]) or os.path.exists(e["D_UYGULA"]),
+    },
+    "ana_sayfa": e["D_ANASAYFA"],
+    "yer_imleri": imler,
+    "kanal": (oku(e["D_KANAL"]) or "kararli").strip(),
+    "parola_izi": e["D_IZ"] == "1",
+    "tahta": socket.gethostname(),
+}, ensure_ascii=False))
+PY
+  exit 0
+fi
+
+# ---------- Çıktı yakalama ----------
+# Kur/sıfırla çıktısı geçici dosyada toplanır: sonunda özet (son-uygulama.json) çıkarılır.
+# Panel yolunda (JSON) ekrana yalnız tek satır JSON yazılır, ayrıntı kayıt dosyasına gider.
+KAYIT_ISTENDI=0
+if { [ "$MOD" != "kur" ]; } || adim kayit; then KAYIT_ISTENDI=1; fi
+CIKTI_GUNLUK=""
+TEE_PID=""
+case "$MOD" in kur|sifirla|fabrika|yer-imleri|esitle|gecersiz) CIKTI_GUNLUK="$(mktemp /tmp/tahta-ayar-cikti.XXXXXX)" ;; esac
+if [ "$KAYIT_ISTENDI" -eq 1 ]; then
   { echo; echo "===== $(date '+%d.%m.%Y %H:%M:%S') | sürüm $SURUM | $MOD | adımlar: $ADIMLAR | tahta: $(hostname) ====="; } >> "$KAYIT_DOSYA" 2>/dev/null
+fi
+BASLANGIC="$(date +%s)"
+
+# Özeti çıkarır: son-uygulama.json yazılır, panel yolunda JSON stdout'a basılır
+cikti_bitir() {
+  local kod="$1"
+  trap - EXIT
+  exec 1>&4 2>&5
+  [ -n "$TEE_PID" ] && wait "$TEE_PID" 2>/dev/null
+  if [ "$JSON" -eq 1 ] && [ "$KAYIT_ISTENDI" -eq 1 ]; then
+    cat "$CIKTI_GUNLUK" >> "$KAYIT_DOSYA" 2>/dev/null
+  fi
+  local ozet
+  ozet="$(O_KOD="$kod" O_MOD="$MOD" O_SURUM="$SURUM" O_ADIMLAR="$ADIMLAR" O_BAS="$BASLANGIC" \
+    O_UYARI="$PANEL_UYARI" python3 - "$CIKTI_GUNLUK" <<'PY'
+import json, os, re, sys, time
+e = os.environ
+try:
+    with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+        satirlar = [s.rstrip("\r\n") for s in f]
+except OSError:
+    satirlar = []
+def al(on):
+    return [s[len(on):].strip() for s in satirlar if s.startswith(on)]
+hatalar, uyarilar, tamam = al("[HATA]"), al("[UYARI]"), al("[OK]")
+# Kabuk hataları da (ör. "satır 12: komut bulunamadı") hata sayılır
+hatalar += [s.strip() for s in satirlar if re.search(r": (line|satır) [0-9]+: ", s)]
+if e.get("O_UYARI"):
+    uyarilar.insert(0, e["O_UYARI"])
+kod = int(e["O_KOD"])
+sonuc = "hata" if kod != 0 or hatalar else ("uyari" if uyarilar else "tamam")
+islem = {"kur": "uygula", "sifirla": "sifirla-betik", "fabrika": "sifirla-fabrika"}.get(e["O_MOD"], e["O_MOD"])
+print(json.dumps({
+    "islem": islem,
+    "sonuc": sonuc,
+    "kod": kod if kod != 0 else (1 if hatalar else 0),
+    "surum": e["O_SURUM"],
+    "adimlar": [a for a in e["O_ADIMLAR"].split() if a not in ("kayit",)] if e["O_MOD"] in ("kur", "yer-imleri") else [],
+    "yapilan": tamam[-40:],
+    "uyarilar": uyarilar[-20:],
+    "hatalar": hatalar[-20:],
+    "zaman": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    "sure_sn": int(time.time()) - int(e["O_BAS"]),
+}, ensure_ascii=False))
+PY
+)"
+  rm -f "$CIKTI_GUNLUK"
+  if [ -n "$ozet" ] && [ "$MOD" != "gecersiz" ]; then
+    mkdir -p "$KOK$DURUM_DIZIN" 2>/dev/null
+    printf '%s\n' "$ozet" > "$KOK$SON_UYGULAMA.yeni" 2>/dev/null && mv -f "$KOK$SON_UYGULAMA.yeni" "$KOK$SON_UYGULAMA"
+  fi
+  if [ "$JSON" -eq 1 ]; then
+    if [ -n "$ozet" ]; then printf '%s\n' "$ozet"; else printf '{"sonuc":"hata","hatalar":["Özet çıkarılamadı."]}\n'; fi
+    case "$ozet" in *'"sonuc": "hata"'*|"") exit 1 ;; esac
+    exit 0
+  fi
+  exit "$kod"
+}
+
+if [ -n "$CIKTI_GUNLUK" ]; then
+  exec 4>&1 5>&2
+  if [ "$JSON" -eq 1 ]; then
+    exec >"$CIKTI_GUNLUK" 2>&1
+  elif [ "$KAYIT_ISTENDI" -eq 1 ]; then
+    exec > >(tee -a "$KAYIT_DOSYA" "$CIKTI_GUNLUK") 2>&1
+    TEE_PID=$!
+  else
+    exec > >(tee -a "$CIKTI_GUNLUK") 2>&1
+    TEE_PID=$!
+  fi
+  trap 'cikti_bitir $?' EXIT
+elif [ "$KAYIT_ISTENDI" -eq 1 ]; then
   exec > >(tee -a "$KAYIT_DOSYA") 2>&1
 fi
+
+# Tek başına modda otomatik oturum açma. ETAP 23 LightDM kullanıyor, GDM yalnız yedek.
+oto_giris_yaz() {
+  if ! getent passwd "$KULLANICI" >/dev/null; then
+    # Var olmayan kullanıcıya otomatik giriş açılırsa giriş ekranı bozulabilir
+    echo "[UYARI] $KULLANICI kullanıcısı yok, otomatik giriş ayarlanmadı."
+  elif [ -d /etc/lightdm ] || command -v lightdm >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$LIGHTDM_CONF")"
+    cat > "$LIGHTDM_CONF" <<EOF
+[Seat:*]
+autologin-user=${KULLANICI}
+autologin-user-timeout=0
+EOF
+    # Ana lightdm.conf, conf.d dosyalarından sonra okunur ve onları ezer.
+    # İçinde etkin bir autologin-user satırı varsa yorum satırına çevrilir (yedekli).
+    if [ -f "$LIGHTDM_ANA" ] && grep -qE '^\s*autologin-user(-timeout)?\s*=' "$LIGHTDM_ANA"; then
+      yedekle "$LIGHTDM_ANA"
+      sed -i -E 's/^(\s*autologin-user(-timeout)?\s*=)/#\1/' "$LIGHTDM_ANA"
+      echo "[OK] $LIGHTDM_ANA içindeki eski autologin satırları kapatıldı."
+    fi
+    # Bazı dağıtımlarda otomatik giriş için kullanıcı 'autologin' grubunda olmalı
+    if getent group autologin >/dev/null; then
+      usermod -aG autologin "$KULLANICI" 2>/dev/null
+    fi
+    mkdir -p "$DURUM_DIZIN" && : > "$OTO_GIRIS_ISARET"
+    echo "[OK] LightDM otomatik giriş: $KULLANICI"
+  elif [ -f "$GDM_CONF" ] || command -v gdm3 >/dev/null 2>&1; then
+    yedekle "$GDM_CONF"
+    [ -f "$GDM_CONF" ] || printf '[daemon]\n' > "$GDM_CONF"
+    sed -i '/^#\?\s*AutomaticLoginEnable\s*=/d;/^#\?\s*AutomaticLogin\s*=/d' "$GDM_CONF"
+    grep -q '^\[daemon\]' "$GDM_CONF" || printf '[daemon]\n' >> "$GDM_CONF"
+    sed -i "/^\[daemon\]/a AutomaticLoginEnable=true\nAutomaticLogin=${KULLANICI}" "$GDM_CONF"
+    mkdir -p "$DURUM_DIZIN" && : > "$OTO_GIRIS_ISARET"
+    echo "[OK] GDM otomatik giriş: $KULLANICI"
+  else
+    echo "[UYARI] GDM3 ya da LightDM bulunamadı, otomatik giriş ayarlanmadı."
+  fi
+}
+
+if [ "$MOD" = "gecersiz" ]; then
+  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika ya da --esitle=panel|usb olmalı."
+  exit 1
+fi
+if [ -n "$YER_IMI_HATA" ]; then
+  echo "[HATA] Yer imleri: $YER_IMI_HATA"
+  exit 1
+fi
+
+# ---------- Eski kurulum kalıntıları (2.2.0) ----------
+# Yönetilen modda otomatik giriş kilidin 99-tahta-kilit.conf dosyasında: betiğin 50-... silinir.
+# Güncelleme zamanlayıcısı ve açılış servisi iki modda da kaldırıldı (panel ya da USB).
+eski_kurulum_tasi() {
+  local degisti=0
+  if yonetilen_mi && [ -f "$KOK$LIGHTDM_CONF" ]; then
+    rm -f "$KOK$LIGHTDM_CONF" && echo "[OK] Kilit kurulu: betiğin otomatik giriş dosyası silindi ($LIGHTDM_CONF)."
+  fi
+  if [ -f "$KOK$GUNCELLE_ZAMAN" ] || [ -f "$KOK$GUNCELLE_SERVIS" ] || [ -f "$KOK$UYGULA_SERVIS" ]; then
+    if [ -z "$KOK" ]; then
+      systemctl disable --now tahta-ayar-guncelle.timer >/dev/null 2>&1
+      systemctl disable tahta-ayar-uygula.service >/dev/null 2>&1
+    fi
+    rm -f "$KOK$GUNCELLE_ZAMAN" "$KOK$GUNCELLE_SERVIS" "$KOK$UYGULA_SERVIS" "$KOK$BEKLEYEN_AYAR"
+    degisti=1
+    echo "[OK] Güncelleme zamanlayıcısı ve açılış servisi kaldırıldı (güncelleme panelden gelir)."
+  fi
+  [ "$degisti" -eq 1 ] && [ -z "$KOK" ] && systemctl daemon-reload >/dev/null 2>&1
+  return 0
+}
+
 
 # Değiştirmeden önce dosyayı yedekle. Dosya yoksa "biz oluşturduk" işareti bırak.
 yedekle() {
@@ -1659,6 +2003,24 @@ liste_blogu() {
     "BRANSLAR=$(tirnak "$BRANSLAR")"
 }
 
+# Mod eşitleme: kilit kurulunca/kaldırılınca kilit çağırır, kurulum yolunu da kaydeder
+if [ "$MOD" = "esitle" ]; then
+  eski_kurulum_tasi
+  if [ -n "$KURULUM_YOLU" ]; then
+    mkdir -p "$KOK$DURUM_DIZIN" && printf '%s\n' "$KURULUM_YOLU" > "$KOK$KURULUM_YOLU_DOSYA"
+    echo "[OK] Kurulum yolu: $KURULUM_YOLU"
+  fi
+  if yonetilen_mi; then
+    echo "[BİLGİ] Mod: yönetilen. Otomatik giriş kilitte."
+  elif [ -f "$KOK$OTO_GIRIS_ISARET" ] && [ ! -f "$KOK$LIGHTDM_CONF" ] && [ ! -f "$KOK$KILIT_LIGHTDM" ]; then
+    echo "[BİLGİ] Mod: tek başına. Betiğin otomatik girişi geri açılıyor."
+    [ -z "$KOK" ] && oto_giris_yaz
+  else
+    echo "[BİLGİ] Mod: tek başına."
+  fi
+  exit 0
+fi
+
 if [ "$MOD" = "guncelle" ]; then
   echo "== Tahta Ayar $SURUM · güncelleme denetimi =="
   # Tahtaya kurulu araç varsa o güncellenir, yoksa çalışan dosyanın kendisi
@@ -1746,35 +2108,10 @@ if [ "$MOD" = "guncelle" ]; then
   rm -f "$ATLANAN_SURUM"
   echo "[OK] $MEVCUT -> $YENI kuruldu: $HEDEF"
   [ -n "$NOTU" ] && echo "[BİLGİ] Bu sürümde: $NOTU"
-  # Eski sürümden kalan parola izleri (ör. .yedek) temizlenir
+  # Eski sürümden kalan parola izleri (ör. .yedek) ve zamanlayıcı temizlenir.
+  # Ayarlar kendiliğinden uygulanmaz: panelden "Ayarları uygula" ile gelir (2.2.0).
   bash "$HEDEF" --temizle >/dev/null 2>&1 || true
-
-  # Yayıncının seçtiği ayarlar tahta açılırken, giriş ekranından önce uygulanır
-  if [ "$HEDEF" = "$KURULU_YOL" ]; then
-    case " $OTOMATIK " in *" listeler "*) OTOMATIK="$OTOMATIK chrome firefox klasor" ;; esac
-    SECILEN=""
-    for a in $OTO_IZINLI; do
-      case " $OTOMATIK " in *" $a "*) SECILEN="$SECILEN $a" ;; esac
-    done
-    if [ -n "$SECILEN" ]; then
-      echo "$SECILEN" > "$BEKLEYEN_AYAR"
-      echo "[BİLGİ] Tahta yeniden açılınca uygulanacak ayarlar:$SECILEN"
-    fi
-  fi
   exit 0
-fi
-
-if [ "$MOD" = "oto-uygula" ]; then
-  [ -f "$BEKLEYEN_AYAR" ] || exit 0
-  SECILEN="$(cat "$BEKLEYEN_AYAR")"
-  # İşaret önce silinir: bir hata açılışı her seferinde tekrarlatmasın
-  rm -f "$BEKLEYEN_AYAR"
-  A=""
-  for a in $SECILEN; do
-    case " $OTO_IZINLI " in *" $a "*) A="$A,$a" ;; esac
-  done
-  [ -n "$A" ] || exit 0
-  exec bash "$KURULU_YOL" --kur --adimlar="${A#,},kayit"
 fi
 
 if [ "$MOD" = "geri-al" ]; then
@@ -1806,6 +2143,7 @@ fi
 
 if [ "$MOD" = "temizle" ]; then
   echo "== Tahta Ayar $SURUM · parola izi temizliği =="
+  eski_kurulum_tasi
   parola_temizle
   exit $?
 fi
@@ -1862,7 +2200,14 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     geri_yukle "$f"
   done
   geri_yukle "$GDM_CONF"
-  geri_yukle "$LIGHTDM_ANA"
+  # Kilit kuruluysa ana lightdm.conf'un eski hali geri konmaz: içindeki autologin
+  # satırı kilidin 99-tahta-kilit.conf dosyasını ezer, tahta açılmaz.
+  if [ -f "$KILIT_LIGHTDM" ] && [ -f "$LIGHTDM_ANA.tahta-yedek" ]; then
+    rm -f "$LIGHTDM_ANA.tahta-yedek"
+    echo "[BİLGİ] $LIGHTDM_ANA olduğu gibi bırakıldı (otomatik giriş kilit uygulamasında)."
+  else
+    geri_yukle "$LIGHTDM_ANA"
+  fi
   for f in "$LIGHTDM_CONF" "$EKRAN_BETIK" "$EKRAN_AUTOSTART" "$KAPANIS_CRON"; do
     if [ -f "$f" ]; then
       rm -f "$f"
@@ -1894,8 +2239,13 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     rm -f "$DURUM_DIZIN/eski-ad"
     echo "[OK] Tahta adı eski haline döndü: $eski"
   fi
-  # Tahtaya kurulu araç ve otomatik güncelleme
-  if [ -f "$GUNCELLE_ZAMAN" ] || [ -f "$UYGULA_SERVIS" ] || [ -f "$KURULU_YOL" ]; then
+  # Tahtaya kurulu araç ve otomatik güncelleme.
+  # Panel yolunda ya da kilit kuruluyken araç silinmez: kilit yardımcısı onu çağırır.
+  eski_kurulum_tasi
+  if [ "$PANEL" -eq 1 ] || yonetilen_mi; then
+    rm -f "$SON_GUNCELLEME" "$ATLANAN_SURUM"
+    echo "[BİLGİ] Tahtaya kurulu araç yerinde bırakıldı (kilit uygulaması kullanıyor)."
+  elif [ -f "$KURULU_YOL" ]; then
     systemctl disable --now tahta-ayar-guncelle.timer >/dev/null 2>&1
     systemctl disable tahta-ayar-uygula.service >/dev/null 2>&1
     rm -f "$GUNCELLE_SERVIS" "$GUNCELLE_ZAMAN" "$UYGULA_SERVIS" "$KURULU_YOL" "$KURULU_YOL.yedek" \
@@ -1905,7 +2255,12 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     systemctl daemon-reload
     echo "[OK] Tahtaya kurulu araç ve otomatik güncelleme kaldırıldı."
   fi
-  echo "[OK] Otomatik giriş, tarayıcı ayarları ve tahta adı geri alındı."
+  if yonetilen_mi; then
+    echo "[OK] Tarayıcı ayarları ve tahta adı geri alındı. Otomatik giriş kilitte, dokunulmadı."
+  else
+    rm -f "$OTO_GIRIS_ISARET"
+    echo "[OK] Otomatik giriş, tarayıcı ayarları ve tahta adı geri alındı."
+  fi
   parola_temizle
 
   if [ "$MOD" = "fabrika" ]; then
@@ -1973,6 +2328,15 @@ fi
 
 # ================= KUR =================
 echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
+eski_kurulum_tasi
+# Panelden gelen yer imleri kurulu araca kaydedilir: sonraki "Ayarları uygula" da bunları kullanır
+if [ "$MOD" = "yer-imleri" ] && [ -f "$KURULU_YOL" ]; then
+  if blok_yaz "$KURULU_YOL" LISTELER "$(liste_blogu)" && bash -n "$KURULU_YOL"; then
+    echo "[OK] Yer imi listesi kaydedildi ($(printf '%s\n' "$YER_IMLERI" | grep -c .) yer imi)."
+  else
+    echo "[HATA] Yer imi listesi kurulu araca yazılamadı."
+  fi
+fi
 echo "== Kurulum | Kullanıcı: $KULLANICI | Ana sayfa: $ANASAYFA =="
 
 command -v python3 >/dev/null 2>&1 || { echo "[HATA] python3 bulunamadı."; exit 1; }
@@ -2106,40 +2470,13 @@ else
 fi
 
 # ---------- 3) Otomatik oturum açma ----------
-# ETAP 23 LightDM kullanıyor. GDM yalnızca yedek olarak denenir.
+# Yönetilen modda kilit yapar (99-tahta-kilit.conf), tek başına modda betik.
 if ! adim giris; then
   echo "[ATLANDI] Otomatik giriş"
-elif ! getent passwd "$KULLANICI" >/dev/null; then
-  # Var olmayan kullanıcıya otomatik giriş açılırsa giriş ekranı bozulabilir
-  echo "[UYARI] $KULLANICI kullanıcısı yok, otomatik giriş ayarlanmadı."
-elif [ -d /etc/lightdm ] || command -v lightdm >/dev/null 2>&1; then
-  mkdir -p "$(dirname "$LIGHTDM_CONF")"
-  cat > "$LIGHTDM_CONF" <<EOF
-[Seat:*]
-autologin-user=${KULLANICI}
-autologin-user-timeout=0
-EOF
-  # Ana lightdm.conf, conf.d dosyalarından sonra okunur ve onları ezer.
-  # İçinde etkin bir autologin-user satırı varsa yorum satırına çevrilir (yedekli).
-  if [ -f "$LIGHTDM_ANA" ] && grep -qE '^\s*autologin-user(-timeout)?\s*=' "$LIGHTDM_ANA"; then
-    yedekle "$LIGHTDM_ANA"
-    sed -i -E 's/^(\s*autologin-user(-timeout)?\s*=)/#\1/' "$LIGHTDM_ANA"
-    echo "[OK] $LIGHTDM_ANA içindeki eski autologin satırları kapatıldı."
-  fi
-  # Bazı dağıtımlarda otomatik giriş için kullanıcı 'autologin' grubunda olmalı
-  if getent group autologin >/dev/null; then
-    usermod -aG autologin "$KULLANICI" 2>/dev/null
-  fi
-  echo "[OK] LightDM otomatik giriş: $KULLANICI"
-elif [ -f "$GDM_CONF" ] || command -v gdm3 >/dev/null 2>&1; then
-  yedekle "$GDM_CONF"
-  [ -f "$GDM_CONF" ] || printf '[daemon]\n' > "$GDM_CONF"
-  sed -i '/^#\?\s*AutomaticLoginEnable\s*=/d;/^#\?\s*AutomaticLogin\s*=/d' "$GDM_CONF"
-  grep -q '^\[daemon\]' "$GDM_CONF" || printf '[daemon]\n' >> "$GDM_CONF"
-  sed -i "/^\[daemon\]/a AutomaticLoginEnable=true\nAutomaticLogin=${KULLANICI}" "$GDM_CONF"
-  echo "[OK] GDM otomatik giriş: $KULLANICI"
+elif yonetilen_mi; then
+  echo "[BİLGİ] Kilit kurulu: otomatik giriş kilitte (99-tahta-kilit.conf), betik yazmıyor."
 else
-  echo "[UYARI] GDM3 ya da LightDM bulunamadı, otomatik giriş ayarlanmadı."
+  oto_giris_yaz
 fi
 
 # ---------- 4) Masaüstü "Öğretmen Dosyaları" ----------
@@ -2293,7 +2630,7 @@ if [ -n "$TAHTA_ADI" ]; then
   fi
 fi
 
-# ---------- 9) Aracı tahtaya kur, otomatik güncellemeyi aç ----------
+# ---------- 9) Aracı tahtaya kur (zamanlayıcı yok) ----------
 if adim oto; then
   KAYNAK="$(readlink -f "$0")"
   KURULU_SURUM="$(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
@@ -2314,52 +2651,9 @@ if adim oto; then
     mkdir -p "$AYAR_DIZIN" "$DURUM_DIZIN"
     [ -f "$AYAR_DIZIN/kanal" ] || echo "kararli" > "$AYAR_DIZIN/kanal"
 
-    cat > "$GUNCELLE_SERVIS" <<EOF
-[Unit]
-Description=Tahta Ayar otomatik guncelleme
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash $KURULU_YOL --guncelle-oto
-EOF
-    # Açılıştan 10 dk sonra ve günde bir. Rastgele 6 saate kadar bekleme:
-    # yeni sürüm tüm tahtalara aynı anda gitmez, sorun önce birkaç tahtada görülür.
-    cat > "$GUNCELLE_ZAMAN" <<EOF
-[Unit]
-Description=Tahta Ayar gunluk guncelleme denetimi
-
-[Timer]
-OnBootSec=10min
-OnUnitActiveSec=1d
-RandomizedDelaySec=6h
-
-[Install]
-WantedBy=timers.target
-EOF
-    # Bekleyen ayarlar açılışta, giriş ekranından önce uygulanır (ders ortasında değil)
-    cat > "$UYGULA_SERVIS" <<EOF
-[Unit]
-Description=Tahta Ayar bekleyen ayarlari uygula
-Before=display-manager.service
-ConditionPathExists=$BEKLEYEN_AYAR
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash $KURULU_YOL --oto-uygula
-TimeoutStartSec=300
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload >/dev/null 2>&1
-    OTO_DURUM="otomatik güncelleme açık"
-    if ! systemctl enable --now tahta-ayar-guncelle.timer >/dev/null 2>&1; then
-      echo "[UYARI] Güncelleme zamanlayıcısı açılamadı."
-      OTO_DURUM="otomatik güncelleme AÇILAMADI"
-    fi
-    systemctl enable tahta-ayar-uygula.service >/dev/null 2>&1 || echo "[UYARI] Açılış servisi açılamadı."
+    # 2.2.0: güncelleme zamanlayıcısı ve açılış servisi kurulmaz
+    printf 'usb\n' > "$KURULUM_YOLU_DOSYA"
+    if yonetilen_mi; then OTO_DURUM="güncelleme panelden"; else OTO_DURUM="güncelleme USB'den"; fi
 
     # Menü kısayolu yalnızca yönetici hesabında
     EV_ADMIN="$(getent passwd "$ETAP_ADMIN" | cut -d: -f6)"
@@ -2396,5 +2690,5 @@ parola_temizle
 echo
 [ -f "$KAYIT_DOSYA" ] && adim kayit && echo "Kayıt dosyası: $KAYIT_DOSYA"
 echo "Bitti. Tarayıcıları kapatıp aç. Kontrol: chrome://policy ve about:policies"
-echo "Otomatik giriş için tahtayı yeniden başlat."
+if yonetilen_mi; then echo "Otomatik giriş kilitte."; else echo "Otomatik giriş için tahtayı yeniden başlat."; fi
 echo "Geri almak için: bash $0 --sifirla"

@@ -7,14 +7,39 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 1. `https://karadenizmehmet-debug.github.io/tahta-ayar-betik/indir/tahta-kurulum.sh` dosyasını indir (ya da USB'den kopyala).
 2. `bash tahta-kurulum.sh` ile arayüzü aç.
 3. Yetki gereken ilk işlemde `etapadmin` parolası sorulur. Parola hiçbir dosyaya yazılmaz, pencere kapanınca unutulur.
-4. "Aracı tahtaya kur, otomatik güncellemeyi aç" seçiliyken **Kur**'a bas. Araç `/usr/local/bin/tahta-ayar` olarak kurulur, menüde yalnızca `etapadmin` hesabında görünür.
+4. "Aracı tahtaya kur" seçiliyken **Kur**'a bas. Araç `/usr/local/bin/tahta-ayar` olarak kurulur, menüde yalnızca `etapadmin` hesabında görünür.
 
-## Kendini güncelleme
+## İki mod (2.2.0)
 
-- Kurulu araç açılıştan 10 dakika sonra ve günde bir kez `surum.json` dosyasına bakar. Her tahta 6 saate kadar rastgele bekler, böylece yeni sürüm bütün tahtalara aynı anda gitmez.
-- Yeni sürüm yalnızca imzası doğrulanırsa, sözdizimi ve sağlık denetiminden geçerse kurulur. Eski sürüm `.yedek` olarak kalır.
-- Yayınlarken seçilen ayar grupları tahta yeniden açılırken, giriş ekranından önce uygulanır. Sistem güncellemesi ve sıfırlama hiçbir zaman otomatik değildir.
-- Kanal arayüzün Güncelleme sekmesinden seçilir: **Kararlı** (tüm tahtalar) ya da **Deneme**.
+Mod kendiliğinden algılanır, sorulmaz.
+
+| | Yönetilen | Tek başına |
+|---|---|---|
+| Ne zaman | `/opt/tahta-kilit` var (kilit kurulu) | Kilit yok |
+| Kurulum | Panel (kilit yardımcısı) | USB'den arayüzle |
+| Otomatik giriş | Kilidin `99-tahta-kilit.conf` dosyası. Betik `50-...` yazmaz, eskisini siler | Betiğin `50-tahta-otomatik-giris.conf` dosyası |
+| Güncelleme | Yalnız panelden | USB'den yeni sürümle **Kur** |
+
+Güncelleme zamanlayıcısı (`tahta-ayar-guncelle.timer`) ve açılış servisi iki modda da yok. Eski kurulumlarda ilk çalıştırmada silinir.
+
+Kilit kurulunca ve kaldırılınca kilit `tahta-ayar --esitle` çağırır: kilit varken betiğin otomatik girişi silinir, kilit kalkınca (USB kurulumunda otomatik giriş seçildiyse) geri açılır. `--esitle=panel` ya da `=usb` kurulum yolunu da kaydeder. Durum ekranı modu ve kurulum yolunu gösterir.
+
+## Panel yolu (makine okunur)
+
+Kilidin root yardımcısı çağırır. Her komut tek satır JSON yazar: `sonuc` (`tamam` / `uyari` / `hata`), `yapilan`, `uyarilar`, `hatalar`. Sonuç `/var/lib/tahta-kurulum/son-uygulama.json` dosyasına da yazılır.
+
+```bash
+tahta-ayar --uygula [--adimlar=chrome,firefox,varsayilan,klasor,temizlik,saat]
+tahta-ayar --yer-imleri='[{"ad":"EBA","url":"https://www.eba.gov.tr"}]'   # ya da =@dosya.json
+tahta-ayar --durum            # salt okunur, root gerekmez
+tahta-ayar --sifirla=betik    # tarayıcı ayarları; otomatik girişe ve araca dokunmaz
+tahta-ayar --sifirla=fabrika  # yalnız panelin tek tahta, adı yazarak onaylı yolundan
+tahta-ayar --esitle[=panel|usb]
+```
+
+Panel yolunda sistem güncellemesi (apt), otomatik giriş, araç kurulumu ve tahta adı (hostname) yapılmaz. Görünen ad kilitte değişir. Yer imleri: en çok 30, ad 1-60 karakter, adres yalnız `https://`, en çok 500 karakter. Liste kurulu araca kaydedilir, sonraki **Ayarları uygula** da onu kullanır.
+
+Testler: `sudo bash testler/panel-modu.sh` (sahte kök), `sudo EVET=1 bash testler/sistem-mod-gecisi.sh` (yalnız atılabilir makinede, sistem dosyalarını değiştirir).
 
 ## Yayınlama (yayıncının bilgisayarında)
 
