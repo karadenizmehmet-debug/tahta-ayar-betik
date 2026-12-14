@@ -115,13 +115,13 @@ bash "$KURULU" --cek >/dev/null; RC=$?
 dogrula "değiştirilmiş paket: rc=1" '[ "$RC" -eq 1 ] && [ "$(cat "$KOK/var/lib/tahta-kurulum/uzak-surum")" = 1 ]'
 
 echo "== 5) Yeni betik sürümü paketle gelir: kurulur, yer imleri ve uzak bölümü korunur =="
-sed 's/^SURUM="2.5.0"$/SURUM="2.5.1"/' "$BETIK" > "$KOK/yeni.sh"
+sed 's/^SURUM="2.5.1"$/SURUM="2.5.2"/' "$BETIK" > "$KOK/yeni.sh"
 paket '{"okul":"nimetullah","surum":5,"adimlar":[],"sistem":false}' "$KOK/yeni.sh"
 bash "$KURULU" --cek >/dev/null; RC=$?
-dogrula "rc=0, kurulu sürüm 2.5.1" '[ "$RC" -eq 0 ] && [ "$(bash "$KURULU" --saglik | tail -1)" = 2.5.1 ]'
+dogrula "rc=0, kurulu sürüm 2.5.2" '[ "$RC" -eq 0 ] && [ "$(bash "$KURULU" --saglik | tail -1)" = 2.5.2 ]'
 dogrula "yer imleri korundu" 'grep -q "EBA|https://www.eba.gov.tr" "$KURULU"'
 dogrula "uzak bölümü korundu" 'grep -q "^UZAK_OKUL=.nimetullah.$" "$KURULU"'
-sed 's/^SURUM="2.5.0"$/SURUM="2.5.2"/' "$BETIK" > "$KOK/yeni2.sh"
+sed 's/^SURUM="2.5.1"$/SURUM="2.5.3"/' "$BETIK" > "$KOK/yeni2.sh"
 paket '{"okul":"nimetullah","surum":6,"adimlar":[],"sistem":false}' "$KOK/yeni2.sh"
 python3 - "$KOK/fs/paket.json" <<'PY'
 import base64, json, sys
@@ -129,7 +129,7 @@ y = sys.argv[1]; d = json.load(open(y)); b = bytearray(base64.b64decode(d["field
 d["fields"]["dosya"]["stringValue"] = base64.b64encode(bytes(b)).decode(); json.dump(d, open(y, "w"))
 PY
 bash "$KURULU" --cek >/dev/null; RC=$?
-dogrula "bozuk dosya kurulmaz (özet), sürüm 2.5.1 kalır" '[ "$RC" -eq 1 ] && [ "$(bash "$KURULU" --saglik | tail -1)" = 2.5.1 ]'
+dogrula "bozuk dosya kurulmaz (özet), sürüm 2.5.2 kalır" '[ "$RC" -eq 1 ] && [ "$(bash "$KURULU" --saglik | tail -1)" = 2.5.2 ]'
 
 echo "== 6) Kilit kurulunca servis kalkar, --cek çalışmaz =="
 mkdir -p "$KOK/opt/tahta-kilit"

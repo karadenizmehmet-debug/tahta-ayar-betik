@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.5.0"
+SURUM="2.5.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2763,7 +2763,7 @@ firefox_politika_yaz() {
   # Klasör yoksa yazma sessizce başarısız oluyordu: önce oluşturulur
   mkdir -p "$(dirname "$yol")" || { echo "[HATA] Klasör oluşturulamadı: $(dirname "$yol")"; return 1; }
   yedekle "$yol"
-  python3 - "$yol" "$ANASAYFA" "$YER_IMLERI" <<'PY'
+  FF_KAYNAKLAR="$FIREFOX_DOSYALARI" python3 - "$yol" "$ANASAYFA" "$YER_IMLERI" <<'PY'
 import json, os, sys
 yol, anasayfa, yer_imleri = sys.argv[1:]
 veri = {}
@@ -2774,6 +2774,31 @@ if os.path.isfile(yol):
     except Exception:
         veri = {}
 p = veri.setdefault("policies", {})
+# 2.5.1: Firefox yalnız tek bir politika dosyası okur ve /etc/firefox/policies önceliklidir. ETAP'ın kendi politikası
+# (ör. MEB ağının SSL denetimi için sertifika) başka dosyadaysa ve /etc'e yalnız bizimki yazılırsa o politika düşer:
+# MEB dışı sitelerde "başka bir yazılım nedeniyle güvenli bağlantı kurulamıyor" hatası. Bu yüzden bütün yollardaki
+# ilk (ETAP) politikalar birleştirilir: eksik anahtarlar eklenir, sertifika listeleri birleşir, sistem kökleri alınır.
+for kaynak in os.environ.get("FF_KAYNAKLAR", "").split():
+    ilk = kaynak + ".tahta-yedek" if os.path.isfile(kaynak + ".tahta-yedek") else kaynak
+    if os.path.abspath(ilk) == os.path.abspath(yol) or not os.path.isfile(ilk):
+        continue
+    try:
+        with open(ilk, encoding="utf-8") as f:
+            diger = json.load(f).get("policies", {})
+    except Exception:
+        continue
+    for k, v in diger.items():
+        if k == "Certificates" and isinstance(v, dict):
+            c = p.setdefault("Certificates", {})
+            for ck, cv in v.items():
+                if isinstance(cv, list):
+                    c[ck] = list(dict.fromkeys(list(c.get(ck, [])) + cv))
+                else:
+                    c.setdefault(ck, cv)
+        elif k not in p:
+            p[k] = v
+# Sistemdeki kök sertifikalar (ETAP'ın MEB sertifikası dahil) Firefox'ta da geçerli olsun
+p.setdefault("Certificates", {})["ImportEnterpriseRoots"] = True
 p.setdefault("ExtensionSettings", {})["uBlock0@raymondhill.net"] = {
     "installation_mode": "force_installed",
     "install_url": "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi",
