@@ -15,6 +15,10 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 
 Panelden (2.4.0): kilit yardımcısı `tahta-ayar --sistem-guncelle` çağırır. Yalnız bu adım çalışır, başka ayar karışmaz. JSON'da `islem: sistem-guncelle`, `paket_sayisi`, `yeniden_baslat` (`/var/run/reboot-required` var mı) bulunur. `--uygula` sistem güncellemesi yapmaz.
 
+## Firefox ve okul ağının SSL denetimi (2.5.1)
+
+MEB ağı HTTPS trafiğini kendi kök sertifikasıyla (`CN=fatihca`, ara sertifika `MEB-CERT-IZM`) yeniden imzalar. Firefox sistemin sertifika deposunu okumaz; profili yeniden oluşursa MEB dışı her sitede "MITM / HSTS" hatası verir. Firefox adımı artık `/usr/local/share/ca-certificates/` altındaki bütün `.crt` dosyalarını `policies.json` içine `Certificates.Install` olarak yazar (`ImportEnterpriseRoots: true` da açılır). Firefox her açılışta bunları profile kendisi ekler. Durum sekmesinde kök sertifika sayısı görünür.
+
 ## Kilitsiz okul: panelden uzaktan yönetim (2.5.0)
 
 Kilit kurulmayan okulda betik ayarları panelden alır.

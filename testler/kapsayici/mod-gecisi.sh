@@ -27,7 +27,7 @@ cp "$BETIK_SRC" /home/ogretmen/tahta-kurulum.sh; chown ogretmen: /home/ogretmen/
 printf '%s\n' "$PAROLA" | su ogretmen -s /bin/bash -c 'cd ~ && bash tahta-kurulum.sh --kur --guncellemesiz --parola-stdin' >/tmp/1.log 2>&1; RC=$?
 dogrula "kurulum rc=0 (root'a ogretmen hesabından geçildi)" '[ "$RC" -eq 0 ] && grep -q "etapadmin hesabıyla" /tmp/1.log'
 dogrula "betik otomatik girişi yazdı (50)" 'grep -q "autologin-user=ogretmen" "$L50"'
-dogrula "araç kuruldu 2.5.0" '[ "$(bash $ARAC --saglik | tail -1)" = 2.5.0 ]'
+dogrula "araç kuruldu 2.5.1" '[ "$(bash $ARAC --saglik | tail -1)" = 2.5.1 ]'
 dogrula "zamanlayıcı ve servis kaldırıldı" 'zamanlayici_yok'
 D1="$(bash "$ARAC" --durum)"
 dogrula "durum: tek-basina, yol usb, kaynak betik" '[ "$(alan "$D1" mod)" = tek-basina ] && [ "$(alan "$D1" kurulum_yolu)" = usb ] && [ "$(alan "$D1" ayarlar.otomatik_giris_kaynagi)" = betik ]'
@@ -46,19 +46,19 @@ dogrula "kilit betiğin 50 dosyasını kaldırdı, işaret bıraktı" '[ ! -e "$
 dogrula "kilit yardımcısı açık" 'systemctl is-enabled tahta-kilit-yardimci >/dev/null'
 dogrula "zamanlayıcı yok" 'zamanlayici_yok'
 D2="$(bash "$ARAC" --durum)"
-dogrula "durum: yonetilen, kaynak kilit, yol usb, 2.5.0" '[ "$(alan "$D2" mod)" = yonetilen ] && [ "$(alan "$D2" ayarlar.otomatik_giris_kaynagi)" = kilit ] && [ "$(alan "$D2" kurulum_yolu)" = usb ] && [ "$(alan "$D2" surum)" = 2.5.0 ]'
+dogrula "durum: yonetilen, kaynak kilit, yol usb, 2.5.1" '[ "$(alan "$D2" mod)" = yonetilen ] && [ "$(alan "$D2" ayarlar.otomatik_giris_kaynagi)" = kilit ] && [ "$(alan "$D2" kurulum_yolu)" = usb ] && [ "$(alan "$D2" surum)" = 2.5.1 ]'
 bash "$ARAC" --kur --guncellemesiz --adimlar=giris,oto,kayit >/tmp/2b.log 2>&1
 dogrula "yönetilen modda Kur: 50 yazılmadı, zamanlayıcı kurulmadı" '[ ! -e "$L50" ] && zamanlayici_yok'
 
 printf "%s\n" "$PAROLA" | bash /betik/testler/vm-denetim.sh kilit > /tmp/vm-kilit.log 2>&1
 
 echo "== 3) Panelden güncelleme (kilit yardımcısının kodu, imzalı paket) =="
-sed 's/^SURUM="2.5.0"$/SURUM="2.5.1"/' "$BETIK_SRC" > /tmp/tahta-kurulum-2.5.1.sh
-J="$(node /testkod/panel-guncelle.mjs /tmp/tahta-kurulum-2.5.1.sh 2.5.1)"
-dogrula "paket kuruldu 2.5.0 -> 2.5.1" '[ "$(alan "$J" paket.veri.sonuc)" = kuruldu ] && [ "$(alan "$J" paket.veri.onceki)" = 2.5.0 ]'
-dogrula "kilidin durumu: sürüm 2.5.1, yol panel" '[ "$(alan "$J" durum.surum)" = 2.5.1 ] && [ "$(alan "$J" durum.yol)" = panel ]'
+sed 's/^SURUM="2.5.1"$/SURUM="2.5.2"/' "$BETIK_SRC" > /tmp/tahta-kurulum-2.5.2.sh
+J="$(node /testkod/panel-guncelle.mjs /tmp/tahta-kurulum-2.5.2.sh 2.5.2)"
+dogrula "paket kuruldu 2.5.1 -> 2.5.2" '[ "$(alan "$J" paket.veri.sonuc)" = kuruldu ] && [ "$(alan "$J" paket.veri.onceki)" = 2.5.1 ]'
+dogrula "kilidin durumu: sürüm 2.5.2, yol panel" '[ "$(alan "$J" durum.surum)" = 2.5.2 ] && [ "$(alan "$J" durum.yol)" = panel ]'
 D3="$(bash "$ARAC" --durum)"
-dogrula "betik durumu: 2.5.1, yol panel, yonetilen" '[ "$(alan "$D3" surum)" = 2.5.1 ] && [ "$(alan "$D3" kurulum_yolu)" = panel ] && [ "$(alan "$D3" mod)" = yonetilen ]'
+dogrula "betik durumu: 2.5.2, yol panel, yonetilen" '[ "$(alan "$D3" surum)" = 2.5.2 ] && [ "$(alan "$D3" kurulum_yolu)" = panel ] && [ "$(alan "$D3" mod)" = yonetilen ]'
 dogrula "50 yok, zamanlayıcı yok" '[ ! -e "$L50" ] && zamanlayici_yok'
 
 printf "%s\n" "$PAROLA" | bash /betik/testler/vm-denetim.sh panel > /tmp/vm-panel.log 2>&1
@@ -70,7 +70,7 @@ dogrula "kilit gitti, 99 gitti" '[ ! -e /opt/tahta-kilit ] && [ ! -e "$L99" ]'
 dogrula "betiğin otomatik girişi geri geldi (50)" 'grep -q "autologin-user=ogretmen" "$L50"'
 dogrula "zamanlayıcı yine yok (güncelleme USB'den)" 'zamanlayici_yok'
 D4="$(bash "$ARAC" --durum)"
-dogrula "durum: tek-basina, kaynak betik, 2.5.1" '[ "$(alan "$D4" mod)" = tek-basina ] && [ "$(alan "$D4" ayarlar.otomatik_giris_kaynagi)" = betik ] && [ "$(alan "$D4" surum)" = 2.5.1 ]'
+dogrula "durum: tek-basina, kaynak betik, 2.5.2" '[ "$(alan "$D4" mod)" = tek-basina ] && [ "$(alan "$D4" ayarlar.otomatik_giris_kaynagi)" = betik ] && [ "$(alan "$D4" surum)" = 2.5.2 ]'
 
 printf "%s\n" "$PAROLA" | bash /betik/testler/vm-denetim.sh kaldirildi > /tmp/vm-kaldirildi.log 2>&1
 bash /betik/testler/vm-denetim.sh tablo > /tmp/vm-tablo.log 2>&1

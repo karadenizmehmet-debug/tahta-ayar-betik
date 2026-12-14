@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.5.0"
+SURUM="2.5.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -643,7 +643,8 @@ class Pencere(Gtk.Window):
                 p = {}
             if "uBlock0@raymondhill.net" in p.get("ExtensionSettings", {}):
                 n = len([b for b in p.get("Bookmarks", []) if b.get("Placement") == "toolbar" and not b.get("Folder")])
-                S.append((ok, "Firefox ayarları", "uygulanmış · ana sayfa %s · %d yer imi" % (p.get("Homepage", {}).get("URL", "?"), n)))
+                k = len(p.get("Certificates", {}).get("Install", []))
+                S.append((ok, "Firefox ayarları", "uygulanmış · ana sayfa %s · %d yer imi · %d kök sertifika" % (p.get("Homepage", {}).get("URL", "?"), n, k)))
             else:
                 S.append((no, "Firefox ayarları", "uygulanmamış"))
 
@@ -2789,6 +2790,16 @@ for satir in yer_imleri.strip().splitlines():
     # Klasör verilmeyince doğrudan çubuğa eklenir
     mevcut.append({"Title": ad, "URL": url, "Placement": "toolbar"})
 p["Bookmarks"] = mevcut
+# Okul ağı (MEB) HTTPS trafiğini kendi kök sertifikasıyla yeniden imzalıyor (SSL denetimi).
+# Firefox sistemin sertifika deposunu okumaz, kendi profil deposunu kullanır; profil yeniden
+# oluşursa o depo boş kalır ve MEB dışı her site MITM/HSTS hatası verir. Sistemdeki yerel kök
+# sertifikalar politikayla verilir: Firefox her açılışta profile kendisi ekler.
+import glob
+kokler = sorted(glob.glob("/usr/local/share/ca-certificates/**/*.crt", recursive=True))
+if kokler:
+    s = p.setdefault("Certificates", {})
+    s["ImportEnterpriseRoots"] = True
+    s["Install"] = sorted(set(s.get("Install", [])) | set(kokler))
 with open(yol, "w", encoding="utf-8") as f:
     json.dump(veri, f, ensure_ascii=False, indent=2)
 PY
