@@ -1,0 +1,146 @@
+#!/bin/bash
+# Tahta Ayar · kilitsiz okul: panel paketi çekme testi (2.5.0). Sahte kök + sahte Firestore + sahte apt.
+# İmzayı panelin kodu atar: digitalpano deposu yanında olmalı (DIGITALPANO=../digitalpano), node gerekir.
+# Kullanım: sudo bash testler/uzak-cek.sh
+# © 2026-2027 Mehmet Karadeniz
+set -u
+DEPO="$(cd "$(dirname "$0")/.." && pwd)"; BETIK="$DEPO/tahta-kurulum.sh"
+PANO="${DIGITALPANO:-$DEPO/../digitalpano}"
+[ "$(id -u)" -eq 0 ] || { echo "root gerekir: sudo bash $0"; exit 1; }
+[ -f "$PANO/src/tahta/imza.js" ] || { echo "digitalpano bulunamadı: DIGITALPANO=... verin"; exit 1; }
+KOK="$(mktemp -d)"; SUNUCU=""
+trap '[ -n "$SUNUCU" ] && kill $SUNUCU 2>/dev/null; [ -n "${TUT:-}" ] || rm -rf "$KOK"' EXIT
+export TAHTA_TEST_KOK="$KOK" TAHTA_TEST_BEKLE=0
+GECTI=0; KALDI=0
+dogrula() { if eval "$2"; then echo "  [GEÇTİ] $1"; GECTI=$((GECTI+1)); else echo "  [KALDI] $1"; KALDI=$((KALDI+1)); fi; }
+alan() { python3 -c 'import json,sys
+v=json.load(open(sys.argv[1]))
+for k in sys.argv[2].split("."): v=v.get(k) if isinstance(v,dict) else None
+print("" if v is None else (json.dumps(v,ensure_ascii=False) if isinstance(v,(list,dict,bool)) else v))' "$1" "$2"; }
+
+# Sahte Firestore: GET betikPaket/<okul> -> $KOK/fs/paket.json, PATCH betikDurum/<id> -> $KOK/fs/durum-<id>.json
+mkdir -p "$KOK/fs"
+cat > "$KOK/fs/sunucu.py" <<'PY'
+import http.server, os, sys
+K = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        y = os.path.join(K, "paket.json")
+        if "/betikPaket/" not in self.path or not os.path.exists(y):
+            self.send_response(404); self.end_headers(); return
+        open(os.path.join(K, "okuma"), "a").write("1")
+        b = open(y, "rb").read(); self.send_response(200); self.end_headers(); self.wfile.write(b)
+    def do_PATCH(self):
+        ad = self.path.split("/betikDurum/")[1].split("?")[0]
+        b = self.rfile.read(int(self.headers["Content-Length"]))
+        open(os.path.join(K, "durum-" + ad + ".json"), "wb").write(b)
+        self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
+PY
+PORT=$((20000 + RANDOM % 20000))
+python3 "$KOK/fs/sunucu.py" "$KOK/fs" "$PORT" & SUNUCU=$!
+export TAHTA_TEST_FIRESTORE="http://127.0.0.1:$PORT"
+sleep 0.5
+
+# Panel anahtarı ve paket üretici (panelin imzala + betikPaketYap fonksiyonları)
+ANAHTAR_JSON="$(cd "$PANO" && node -e "import('./src/tahta/imza.js').then(m=>console.log(JSON.stringify(m.anahtarUret())))")"
+ACIK="$(printf '%s' "$ANAHTAR_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["acik"])')"
+GIZLI="$(printf '%s' "$ANAHTAR_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["gizli"])')"
+paket() { # $1: govde JSON (okul/surum/adimlar/...), $2: betik dosyası (isteğe bağlı), $3: imzalayan gizli anahtar
+  (cd "$PANO" && G="$1" D="${2:-}" K="${3:-$GIZLI}" node --input-type=module -e "
+import { readFileSync } from 'node:fs'
+import { betikPaketYap } from './src/tahta/betikOkul.js'
+const g = JSON.parse(process.env.G), d = process.env.D ? readFileSync(process.env.D) : null
+const p = await betikPaketYap({ ...g, dosya: d }, process.env.K)
+process.stdout.write(JSON.stringify({ fields: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, { stringValue: v }])) }))
+") > "$KOK/fs/paket.json"
+}
+SAHTE="$KOK/sahte-bin"; mkdir -p "$SAHTE"
+printf '#!/bin/bash\ncase " $* " in *" -s "*) echo "Inst eta-ornek (1)";; esac\nexit 0\n' > "$SAHTE/apt-get"
+printf '#!/bin/bash\nexit 0\n' > "$SAHTE/dpkg"; chmod +x "$SAHTE"/*
+export PATH="$SAHTE:$PATH"
+KURULU="$KOK/usr/local/bin/tahta-ayar"
+
+echo "== 1) Panelden indirilen betik: Aracı tahtaya kur uzak.json ve servisi yazar =="
+mkdir -p "$KOK/usr/local/bin" "$KOK/etc/systemd/system"
+cp "$BETIK" "$KOK/betik.sh"
+python3 - "$KOK/betik.sh" "$ACIK" <<'PY'
+import re, sys
+y, a = sys.argv[1:]; s = open(y).read()
+s = re.sub(r"^UZAK_OKUL=''$", "UZAK_OKUL='nimetullah'", s, flags=re.M); s = re.sub(r"^UZAK_ANAHTAR=''$", "UZAK_ANAHTAR='%s'" % a, s, flags=re.M)
+open(y, "w").write(s)
+PY
+cp "$KOK/betik.sh" "$KURULU"; chmod 755 "$KURULU"
+bash "$KURULU" --esitle >/dev/null
+# oto adımını doğrudan çağırmak gerçek /usr/local/bin'e yazar; burada uzak.json'u aynı biçimde elle koyuyoruz
+mkdir -p "$KOK/etc/tahta-ayar"; printf '{"okul":"nimetullah","anahtar":"%s","tahta":"tahta-6a-abc123"}' "$ACIK" > "$KOK/etc/tahta-ayar/uzak.json"
+bash "$KURULU" --esitle >/dev/null
+dogrula "servis yazıldı (Type=exec, açılışı bekletmez)" 'grep -q "^Type=exec" "$KOK/etc/systemd/system/tahta-ayar-cek.service"'
+dogrula "durumda uzak okul" '[ "$(bash "$KURULU" --durum | python3 -c "import json,sys; print(json.load(sys.stdin)[\"uzak\"][\"okul\"])")" = nimetullah ]'
+
+echo "== 2) Paket yok: hiçbir şey yazılmaz =="
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "rc=0, durum yazılmadı" '[ "$RC" -eq 0 ] && ! ls "$KOK"/fs/durum-* >/dev/null 2>&1'
+
+echo "== 3) İmzalı paket: yer imleri + ayar + sistem güncellemesi bir kez =="
+paket '{"okul":"nimetullah","surum":1,"adimlar":["chrome","firefox"],"yerImleri":[{"ad":"EBA","url":"https://www.eba.gov.tr"},{"ad":"MEBBİS Öğretmen","url":"https://mebbis.meb.gov.tr"}],"sistem":true}'
+bash "$KURULU" --cek >/dev/null; RC=$?
+D="$KOK/fs/durum-nimetullah--tahta-6a-abc123.json"
+dogrula "rc=0" '[ "$RC" -eq 0 ]'
+dogrula "durum panele yazıldı" '[ -f "$D" ]'
+dogrula "sonuç tamam ya da uyarı" 'grep -qE "\"stringValue\": \"(tamam|uyari)\"" "$D"'
+dogrula "paket 1, 1 sistem paketi" 'grep -q "\"paket\": {\"integerValue\": \"1\"}" "$D" && grep -q "\"paketSayisi\": {\"integerValue\": \"1\"}" "$D"'
+dogrula "özet: yer imleri, ayarlar, sistem güncellemesi yapıldı" '[ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"fields\"][\"ozet\"][\"stringValue\"])" "$D")" = "yer imleri · ayarlar · sistem güncellemesi" ]'
+dogrula "uzak-surum 1" '[ "$(cat "$KOK/var/lib/tahta-kurulum/uzak-surum")" = 1 ]'
+cp "$D" "$KOK/d3.json"; rm -f "$D"
+bash "$KURULU" --cek >/dev/null
+dogrula "aynı paket ikinci açılışta uygulanmaz, yazılmaz" '[ ! -f "$D" ]'
+
+echo "== 4) Başka anahtarla imzalı, başka okulun ya da değiştirilmiş paket uygulanmaz =="
+BASKA="$(cd "$PANO" && node -e "import('./src/tahta/imza.js').then(m=>console.log(m.anahtarUret().gizli))")"
+paket '{"okul":"nimetullah","surum":2,"adimlar":["chrome"],"sistem":false}' "" "$BASKA"
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "yanlış anahtar: rc=1, işaretlenmedi" '[ "$RC" -eq 1 ] && [ "$(cat "$KOK/var/lib/tahta-kurulum/uzak-surum")" = 1 ]'
+paket '{"okul":"baska-okul","surum":3,"adimlar":["chrome"],"sistem":false}'
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "başka okul: rc=1" '[ "$RC" -eq 1 ] && [ "$(cat "$KOK/var/lib/tahta-kurulum/uzak-surum")" = 1 ]'
+paket '{"okul":"nimetullah","surum":4,"adimlar":["chrome"],"sistem":false}'
+python3 - "$KOK/fs/paket.json" <<'PY'
+import json, sys
+y = sys.argv[1]; d = json.load(open(y)); z = json.loads(d["fields"]["zarf"]["stringValue"])
+z["govde"]["sistem"] = True; d["fields"]["zarf"]["stringValue"] = json.dumps(z); json.dump(d, open(y, "w"))
+PY
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "değiştirilmiş paket: rc=1" '[ "$RC" -eq 1 ] && [ "$(cat "$KOK/var/lib/tahta-kurulum/uzak-surum")" = 1 ]'
+
+echo "== 5) Yeni betik sürümü paketle gelir: kurulur, yer imleri ve uzak bölümü korunur =="
+sed 's/^SURUM="2.5.0"$/SURUM="2.5.1"/' "$BETIK" > "$KOK/yeni.sh"
+paket '{"okul":"nimetullah","surum":5,"adimlar":[],"sistem":false}' "$KOK/yeni.sh"
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "rc=0, kurulu sürüm 2.5.1" '[ "$RC" -eq 0 ] && [ "$(bash "$KURULU" --saglik | tail -1)" = 2.5.1 ]'
+dogrula "yer imleri korundu" 'grep -q "EBA|https://www.eba.gov.tr" "$KURULU"'
+dogrula "uzak bölümü korundu" 'grep -q "^UZAK_OKUL=.nimetullah.$" "$KURULU"'
+sed 's/^SURUM="2.5.0"$/SURUM="2.5.2"/' "$BETIK" > "$KOK/yeni2.sh"
+paket '{"okul":"nimetullah","surum":6,"adimlar":[],"sistem":false}' "$KOK/yeni2.sh"
+python3 - "$KOK/fs/paket.json" <<'PY'
+import base64, json, sys
+y = sys.argv[1]; d = json.load(open(y)); b = bytearray(base64.b64decode(d["fields"]["dosya"]["stringValue"])); b[-2] ^= 1
+d["fields"]["dosya"]["stringValue"] = base64.b64encode(bytes(b)).decode(); json.dump(d, open(y, "w"))
+PY
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "bozuk dosya kurulmaz (özet), sürüm 2.5.1 kalır" '[ "$RC" -eq 1 ] && [ "$(bash "$KURULU" --saglik | tail -1)" = 2.5.1 ]'
+
+echo "== 6) Kilit kurulunca servis kalkar, --cek çalışmaz =="
+mkdir -p "$KOK/opt/tahta-kilit"
+bash "$KURULU" --esitle >/dev/null
+dogrula "servis silindi" '[ ! -f "$KOK/etc/systemd/system/tahta-ayar-cek.service" ]'
+: > "$KOK/fs/okuma"
+bash "$KURULU" --cek >/dev/null
+dogrula "kilit varken Firestore okunmadı" '[ ! -s "$KOK/fs/okuma" ]'
+rmdir "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
+dogrula "kilit kalkınca servis geri geldi" '[ -f "$KOK/etc/systemd/system/tahta-ayar-cek.service" ]'
+
+echo
+echo "Sonuç: $GECTI geçti, $KALDI kaldı."
+[ "$KALDI" -eq 0 ]

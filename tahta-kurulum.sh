@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.4.0"
+SURUM="2.5.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -26,6 +26,9 @@ SURUM="2.4.0"
 #   tahta-ayar --yer-imleri='[{"ad":"EBA","url":"https://www.eba.gov.tr"}]'  (ya da =@dosya)
 #   tahta-ayar --durum                            -> salt okunur, root gerekmez
 #   tahta-ayar --sifirla=betik | --sifirla=fabrika
+#   tahta-ayar --cek                             -> kilitsiz okul (2.5.0): panelin imzalı okul paketini
+#                                                   Firestore'dan okur, yeniyse bir kez uygular, sonucu yazar.
+#                                                   Açılışta tahta-ayar-cek.service çağırır (kilit kuruluysa çalışmaz).
 #   tahta-ayar --sistem-guncelle                 -> yalnız Pardus/ETAP güncellemesi (2.4.0); JSON'da
 #                                                   paket_sayisi ve yeniden_baslat alanları
 #   Panel yolunda tahta adı (hostname) ve araç kurulumu yapılmaz. Sistem güncellemesi yalnız
@@ -59,6 +62,14 @@ AYAR_DIZIN="/etc/tahta-ayar"
 # >>> ACIK_ANAHTAR >>>
 ACIK_ANAHTAR=''
 # <<< ACIK_ANAHTAR <<<
+
+# ---------- Uzaktan yönetim: kilitsiz okul (2.5.0) ----------
+# Panelin "Betikli okul" sayfasından indirilen betikte dolu gelir (okul kimliği ve panelin açık anahtarı;
+# ikisi de gizli değil). "Aracı tahtaya kur" ile /etc/tahta-ayar/uzak.json'a yazılır ve açılış servisi kurulur.
+# >>> UZAK >>>
+UZAK_OKUL=''
+UZAK_ANAHTAR=''
+# <<< UZAK <<<
 
 # ---------- Yönetici parolası ----------
 # 2.1.0'dan beri parola hiçbir dosyaya yazılmaz. Arayüz parolayı yalnız bellekte tutar
@@ -1581,6 +1592,7 @@ for arg in "$@"; do
   case "$arg" in
     --kur) MOD="kur"; MOD_VERILDI=1 ;;
     --uygula) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --cek) MOD="cek"; MOD_VERILDI=1 ;;
     --sistem-guncelle) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1; SISTEM_GUNCELLE=1 ;;
     --durum) MOD="durum"; MOD_VERILDI=1 ;;
     --sifirla) MOD="sifirla"; MOD_VERILDI=1 ;;
@@ -1696,6 +1708,46 @@ KURULUM_YOLU_DOSYA="$DURUM_DIZIN/kurulum-yolu"
 OTO_GIRIS_ISARET="$DURUM_DIZIN/oto-giris"
 # Yönetilen mod: kilit uygulaması kurulu
 yonetilen_mi() { [ -d "$KOK$KILIT_DIZIN" ]; }
+# Kilitsiz okul: panelden okul paketi çekme (2.5.0)
+UZAK_AYAR="$AYAR_DIZIN/uzak.json"
+UZAK_SURUM="$DURUM_DIZIN/uzak-surum"
+SON_CEK="$DURUM_DIZIN/son-cek.json"
+CEK_SERVIS="/etc/systemd/system/tahta-ayar-cek.service"
+FIRESTORE_ADRES="${TAHTA_TEST_FIRESTORE:-https://firestore.googleapis.com/v1/projects/digitalpano-84947/databases/(default)/documents}"
+FIRESTORE_ANAHTAR='AIzaSyB9mFJzlFR-Bm87jn9WbzHlVu-_kzdN1c4'
+# Açılış servisi yalnız tek başına modda ve uzak.json varken durur. Kilit kurulunca kapanır, kaldırılınca geri gelir.
+# Servis açılışı bekletmez (Type=exec): uzun bir sistem güncellemesi giriş ekranını geciktirmez.
+cek_servis_esitle() {
+  if [ -f "$KOK$UZAK_AYAR" ] && ! yonetilen_mi; then
+    if [ ! -f "$KOK$CEK_SERVIS" ]; then
+      mkdir -p "$(dirname "$KOK$CEK_SERVIS")"
+      cat > "$KOK$CEK_SERVIS" <<EOF
+[Unit]
+Description=Tahta Ayar: panelden gelen okul ayarlarini uygula (acilista bir kez)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=$UZAK_AYAR
+ConditionPathExists=!$KILIT_DIZIN
+
+[Service]
+Type=exec
+ExecStart=/bin/bash $KURULU_YOL --cek
+Nice=10
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+EOF
+      if [ -z "$KOK" ]; then systemctl daemon-reload; systemctl enable tahta-ayar-cek.service >/dev/null 2>&1; fi
+      echo "[OK] Uzaktan yönetim açık: tahta her açılışta panelin okul paketine bakar."
+    fi
+  elif [ -f "$KOK$CEK_SERVIS" ]; then
+    if [ -z "$KOK" ]; then systemctl disable tahta-ayar-cek.service >/dev/null 2>&1; fi
+    rm -f "$KOK$CEK_SERVIS"
+    [ -z "$KOK" ] && systemctl daemon-reload
+    echo "[OK] Uzaktan paket çekme kapatıldı (kilit kurulu: ayarlar kilit panelinden gelir)."
+  fi
+}
 
 # ---------- Durum (salt okunur, JSON) ----------
 if [ "$MOD" = "durum" ]; then
@@ -1711,7 +1763,7 @@ if [ "$MOD" = "durum" ]; then
   D_ANASAYFA="$ANASAYFA_VARSAYILAN" D_IMLER="$YER_IMLERI" D_SON="$KOK$SON_UYGULAMA" \
   D_LIGHTDM50="$KOK$LIGHTDM_CONF" D_KILIT="$KOK$KILIT_LIGHTDM" D_ZAMAN="$KOK$GUNCELLE_ZAMAN" D_UYGULA="$KOK$UYGULA_SERVIS" \
   D_KANAL="$KOK$AYAR_DIZIN/kanal" D_MOD="$(yonetilen_mi && echo yonetilen || echo tek-basina)" \
-  D_YOL="$KOK$KURULUM_YOLU_DOSYA" python3 - <<'PY'
+  D_YOL="$KOK$KURULUM_YOLU_DOSYA" D_UZAK="$KOK$UZAK_AYAR" D_UZAK_SURUM="$KOK$UZAK_SURUM" D_SON_CEK="$KOK$SON_CEK" python3 - <<'PY'
 import json, os, socket
 e = os.environ
 def oku(y):
@@ -1742,6 +1794,8 @@ print(json.dumps({
     "kurulu_surum": e["D_KURULU"] or None,
     "mod": e["D_MOD"],
     "kurulum_yolu": yol if yol in ("panel", "usb") else None,
+    "uzak": (lambda u: {"okul": u.get("okul"), "tahta": u.get("tahta"), "paket": int((oku(e["D_UZAK_SURUM"]) or "0").strip() or 0),
+                        "son": json.loads(oku(e["D_SON_CEK"]) or "null")} if isinstance(u, dict) else None)(json.loads(oku(e["D_UZAK"]) or "null")),
     "son_uygulama": son,
     "ayarlar": {
         "chrome": e["D_CHROME"] == "1",
@@ -1758,6 +1812,253 @@ print(json.dumps({
 }, ensure_ascii=False))
 PY
   exit 0
+fi
+
+# ---------- Kilitsiz okul: panelden okul paketi çek (2.5.0) ----------
+# Açılışta tahta-ayar-cek.service çağırır. Panelin imzalı paketi (Firestore betikPaket/<okul>) yeniyse bir kez
+# uygulanır: önce sürüm işaretlenir (bozuk bir paket her açılışta yeniden denenmez), sonra betik sürümü, yer imleri,
+# ayar adımları ve istenmişse sistem güncellemesi. Sonuç betikDurum/<okul>--<tahta>'ya yalnız iş yapıldıysa yazılır.
+# İmza openssl ile (Ed25519) denetlenir; tutmazsa hiçbir şey yapılmaz. Yeniden başlatma yapılmaz.
+if [ "$MOD" = "cek" ]; then
+  if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: okul paketi kilit panelinden gelir, çekilmedi."; exit 0; fi
+  [ -f "$KOK$UZAK_AYAR" ] || { echo "[BİLGİ] Uzaktan yönetim kurulu değil ($UZAK_AYAR yok)."; exit 0; }
+  [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --cek root ister."; exit 1; }
+  C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_SON="$KOK$SON_CEK" C_KAYIT="$KOK$KAYIT_DOSYA" \
+  C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" python3 - <<'PY'
+import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
+e = os.environ
+KAYIT = e["C_KAYIT"]
+def gunluk(s):
+    print(s, flush=True)
+    try:
+        with open(KAYIT, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%d.%m.%Y %H:%M:%S ") + s + "\n")
+    except OSError:
+        pass
+def oku_json(y, yedek=None):
+    try:
+        with open(y, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return yedek
+def yaz(y, metin, mod=0o644):
+    os.makedirs(os.path.dirname(y), exist_ok=True)
+    with open(y + ".yeni", "w", encoding="utf-8") as f:
+        f.write(metin)
+    os.chmod(y + ".yeni", mod)
+    os.replace(y + ".yeni", y)
+
+ayar = oku_json(e["C_AYAR"], {}) or {}
+okul, anahtar, tahta = ayar.get("okul"), ayar.get("anahtar"), ayar.get("tahta")
+if not (isinstance(okul, str) and re.fullmatch(r"[a-z0-9-]{1,40}", okul) and isinstance(anahtar, str) and isinstance(tahta, str) and re.fullmatch(r"[a-z0-9-]{3,60}", tahta)):
+    gunluk("[HATA] uzak.json bozuk (okul, anahtar, tahta).")
+    sys.exit(1)
+
+# ---- Paketi oku (açılışta ağ geç gelebilir: birkaç kez dene) ----
+adres = e["C_ADRES"] + "/betikPaket/" + okul + "?key=" + e["C_ANAHTAR"]
+belge = None
+for deneme in range(8):
+    try:
+        with urllib.request.urlopen(adres, timeout=20) as r:
+            belge = json.loads(r.read().decode("utf-8"))
+        break
+    except urllib.error.HTTPError as h:
+        if h.code == 404:
+            gunluk("[BİLGİ] Bu okul için panelde paket yok.")
+            sys.exit(0)
+        hata = "HTTP %d" % h.code
+    except Exception as x:
+        hata = str(x)[:120]
+    time.sleep(int(e["C_BEKLE"]))
+if belge is None:
+    gunluk("[UYARI] Paket okunamadı (%s). Bir sonraki açılışta yeniden denenir." % hata)
+    sys.exit(0)
+alan = belge.get("fields", {})
+def metin(ad):
+    v = alan.get(ad) or {}
+    return v.get("stringValue")
+
+# ---- İmza: panelin kanonik JSON'u (anahtarlar sıralı, boşluksuz) + Ed25519, openssl ile ----
+def kanonik(v):
+    if isinstance(v, list):
+        return "[" + ",".join(kanonik(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + kanonik(v[k]) for k in sorted(v)) + "}"
+    return json.dumps(v, ensure_ascii=False)
+def imza_dogru(govde, imza_b64, acik_b64):
+    try:
+        acik, imza = base64.b64decode(acik_b64), base64.b64decode(imza_b64)
+    except Exception:
+        return False
+    if len(acik) != 32 or len(imza) != 64:
+        return False
+    with tempfile.TemporaryDirectory() as d:
+        pem = os.path.join(d, "a.pem")
+        with open(pem, "w") as f:
+            f.write("-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(bytes.fromhex("302a300506032b6570032100") + acik).decode() + "\n-----END PUBLIC KEY-----\n")
+        with open(os.path.join(d, "m"), "wb") as f:
+            f.write(kanonik(govde).encode("utf-8"))
+        with open(os.path.join(d, "s"), "wb") as f:
+            f.write(imza)
+        r = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pem, "-rawin", "-in", os.path.join(d, "m"), "-sigfile", os.path.join(d, "s")], capture_output=True)
+        return r.returncode == 0
+try:
+    zarf = json.loads(metin("zarf") or "null")
+except ValueError:
+    zarf = None
+g = zarf.get("govde") if isinstance(zarf, dict) else None
+if not isinstance(g, dict) or not imza_dogru(g, zarf.get("imza", ""), anahtar):
+    gunluk("[HATA] Okul paketinin imzası tutmadı, uygulanmadı.")
+    sys.exit(1)
+if g.get("t") != "betik-okul" or g.get("okul") != okul or not isinstance(g.get("surum"), int) or g["surum"] < 1:
+    gunluk("[HATA] Paket bu okul için değil ya da bozuk, uygulanmadı.")
+    sys.exit(1)
+try:
+    onceki = int(open(e["C_SURUM_DOSYA"]).read().strip())
+except (OSError, ValueError):
+    onceki = 0
+if g["surum"] <= onceki:
+    print("[BİLGİ] Paket %d zaten uygulandı." % g["surum"])
+    sys.exit(0)
+# Önce işaretle: yarıda kalan ya da tahtayı bozan bir paket her açılışta yeniden çalışmaz (panelden yeniden gönderilir).
+yaz(e["C_SURUM_DOSYA"], "%d\n" % g["surum"])
+gunluk("== Okul paketi %d uygulanıyor (okul %s) ==" % (g["surum"], okul))
+bas = time.time()
+yapilan, uyarilar, hatalar = [], [], []
+paket_sayisi, yeniden = None, False
+kurulu = e["C_KURULU"]
+
+def betik_cagir(*arg, zaman=600):
+    try:
+        r = subprocess.run(["bash", kurulu] + list(arg), capture_output=True, text=True, timeout=zaman)
+        cikti = r.stdout
+    except subprocess.TimeoutExpired:
+        return None
+    for s in reversed(cikti.strip().splitlines()):
+        s = s.strip()
+        if s.startswith("{"):
+            try:
+                return json.loads(s)
+            except ValueError:
+                pass
+    return None
+def topla(ad, j):
+    if not j:
+        hatalar.append(ad + ": betik yanıt vermedi")
+        return
+    if j.get("sonuc") == "hata":
+        hatalar.append(ad + ": " + "; ".join(j.get("hatalar") or ["hata"])[:200])
+    elif j.get("sonuc") == "uyari":
+        uyarilar.append(ad + ": " + "; ".join(j.get("uyarilar") or ["uyarı"])[:200])
+        yapilan.append(ad)
+    else:
+        yapilan.append(ad)
+
+def surum_t(s):
+    return tuple(int(x) for x in s.split("."))
+
+# 1) Betik sürümü
+b = g.get("betik")
+if isinstance(b, dict):
+    hedef = b.get("surum")
+    if not (isinstance(hedef, str) and re.fullmatch(r"\d+\.\d+\.\d+", hedef)):
+        hatalar.append("betik: sürüm geçersiz")
+    elif surum_t(hedef) <= surum_t(e["C_SURUM"]):
+        yapilan.append("betik zaten v" + e["C_SURUM"])
+    else:
+        try:
+            veri = base64.b64decode(metin("dosya") or "")
+        except Exception:
+            veri = b""
+        icerik = veri.decode("utf-8", "replace")
+        if len(veri) != b.get("boyut") or hashlib.sha256(veri).hexdigest() != b.get("sha256"):
+            hatalar.append("betik: dosya özeti tutmadı, kurulmadı")
+        elif not icerik.startswith("#!/bin/bash\n") or not re.search(r'^SURUM="%s"$' % re.escape(hedef), icerik[:1024], re.M):
+            hatalar.append("betik: dosya Tahta Ayar betiği değil")
+        else:
+            # Tahtadaki listeler ve uzak bölümü korunur
+            try:
+                eski = open(kurulu, encoding="utf-8").read()
+            except OSError:
+                eski = ""
+            for ad in ("LISTELER", "UZAK"):
+                desen = re.compile(r"^# >>> %s >>>\n.*?^# <<< %s <<<$" % (ad, ad), re.S | re.M)
+                m = desen.search(eski)
+                if m and desen.search(icerik):
+                    icerik = desen.sub(lambda _: m.group(0), icerik, count=1)
+            yeni = kurulu + ".yeni"
+            yaz(yeni, icerik, 0o755)
+            n = subprocess.run(["bash", "-n", yeni], capture_output=True)
+            s = subprocess.run(["bash", yeni, "--saglik"], capture_output=True, text=True)
+            if n.returncode != 0 or s.returncode != 0 or s.stdout.strip().splitlines()[-1:] != [hedef]:
+                os.remove(yeni)
+                hatalar.append("betik: v" + hedef + " sağlık denetiminden geçmedi, kurulmadı")
+            else:
+                if os.path.exists(kurulu):
+                    subprocess.run(["cp", "-p", kurulu, kurulu + ".yedek"])
+                os.replace(yeni, kurulu)
+                yapilan.append("betik v" + hedef)
+                gunluk("[OK] Betik v%s kuruldu." % hedef)
+
+# 2) Yer imleri (okulun listesi; betiğe kaydedilir ve tarayıcılara uygulanır)
+imler = g.get("yerImleri")
+if isinstance(imler, list):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump(imler, f, ensure_ascii=False)
+        imdosya = f.name
+    try:
+        topla("yer imleri", betik_cagir("--yer-imleri=@" + imdosya))
+    finally:
+        os.remove(imdosya)
+
+# 3) Ayar adımları (yalnız panelin beyaz listesi)
+izinli = e["C_PANEL_ADIMLARI"].split()
+adimlar = [a for a in (g.get("adimlar") or []) if a in izinli]
+if adimlar:
+    topla("ayarlar", betik_cagir("--uygula", "--adimlar=" + ",".join(adimlar)))
+
+# 4) Sistem güncellemesi (yalnız paket isterse; saat sınırı yok)
+if g.get("sistem") is True:
+    j = betik_cagir("--sistem-guncelle", zaman=4 * 3600)
+    topla("sistem güncellemesi", j)
+    if j:
+        paket_sayisi = j.get("paket_sayisi") if isinstance(j.get("paket_sayisi"), int) else None
+        yeniden = bool(j.get("yeniden_baslat"))
+
+sonuc = "hata" if hatalar else ("uyari" if uyarilar else "tamam")
+try:
+    betik_surum = subprocess.run(["bash", kurulu, "--saglik"], capture_output=True, text=True).stdout.strip().splitlines()[-1]
+except Exception:
+    betik_surum = e["C_SURUM"]
+ozet = " · ".join(hatalar + uyarilar + yapilan)[:300] or "yapılacak iş yoktu"
+durum = {"okul": okul, "tahta": tahta, "ad": socket.gethostname()[:60], "betik": betik_surum[:20], "paket": g["surum"],
+         "sonuc": sonuc, "ozet": ozet, "paketSayisi": paket_sayisi if paket_sayisi is not None else -1,
+         "yenidenBaslat": yeniden, "zaman": int(time.time() * 1000), "sureSn": int(time.time() - bas)}
+yaz(e["C_SON"], json.dumps(durum, ensure_ascii=False))
+gunluk("[%s] Okul paketi %d: %s" % ({"tamam": "OK", "uyari": "UYARI", "hata": "HATA"}[sonuc], g["surum"], ozet))
+
+# ---- Sonucu panele yaz (betikDurum/<okul>--<tahta>) ----
+def tur(v):
+    if isinstance(v, bool):
+        return {"booleanValue": v}
+    if isinstance(v, int):
+        return {"integerValue": str(v)}
+    return {"stringValue": str(v)}
+govde = json.dumps({"fields": {k: tur(v) for k, v in durum.items()}}).encode("utf-8")
+istek = urllib.request.Request(e["C_ADRES"] + "/betikDurum/" + okul + "--" + tahta + "?key=" + e["C_ANAHTAR"], data=govde, method="PATCH", headers={"Content-Type": "application/json"})
+for deneme in range(3):
+    try:
+        urllib.request.urlopen(istek, timeout=20).read()
+        break
+    except Exception as x:
+        if deneme == 2:
+            gunluk("[UYARI] Sonuç panele yazılamadı: " + str(x)[:120])
+        else:
+            time.sleep(int(e["C_BEKLE"]))
+sys.exit(1 if sonuc == "hata" else 0)
+PY
+  exit $?
 fi
 
 # ---------- Çıktı yakalama ----------
@@ -2020,6 +2321,7 @@ liste_blogu() {
 # Mod eşitleme: kilit kurulunca/kaldırılınca kilit çağırır, kurulum yolunu da kaydeder
 if [ "$MOD" = "esitle" ]; then
   eski_kurulum_tasi
+  cek_servis_esitle
   if [ -n "$KURULUM_YOLU" ]; then
     mkdir -p "$KOK$DURUM_DIZIN" && printf '%s\n' "$KURULUM_YOLU" > "$KOK$KURULUM_YOLU_DOSYA"
     echo "[OK] Kurulum yolu: $KURULUM_YOLU"
@@ -2720,6 +3022,28 @@ EOF
       chown "$ETAP_ADMIN":"$GRUP_ADMIN" "$EV_ADMIN/.local/share/applications/tahta-ayar.desktop"
     fi
     echo "[OK] Araç kuruldu: $KURULU_YOL ($(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)), $OTO_DURUM."
+    # 2.5.0: panelden indirilen betikte okul bilgisi varsa uzaktan yönetim kurulur (tahta kimliği bir kez üretilir)
+    if [ -n "$UZAK_OKUL" ] && [ -n "$UZAK_ANAHTAR" ]; then
+      U_OKUL="$UZAK_OKUL" U_ANAHTAR="$UZAK_ANAHTAR" python3 - "$KOK$UZAK_AYAR" <<'PY2'
+import json, os, re, secrets, socket, sys
+yol, e = sys.argv[1], os.environ
+try:
+    eski = json.load(open(yol, encoding="utf-8"))
+except (OSError, ValueError):
+    eski = {}
+tahta = eski.get("tahta") if eski.get("okul") == e["U_OKUL"] else None
+if not tahta:
+    ad = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().lower()).strip("-")[:40] or "tahta"
+    tahta = ad + "-" + secrets.token_hex(3)
+os.makedirs(os.path.dirname(yol), exist_ok=True)
+with open(yol + ".yeni", "w", encoding="utf-8") as f:
+    json.dump({"okul": e["U_OKUL"], "anahtar": e["U_ANAHTAR"], "tahta": tahta}, f)
+os.chmod(yol + ".yeni", 0o644)
+os.replace(yol + ".yeni", yol)
+print("[OK] Uzaktan yönetim: okul " + e["U_OKUL"] + ", tahta " + tahta)
+PY2
+    fi
+    cek_servis_esitle
   else
     rm -f "$KURULU_YOL.yeni"
     echo "[HATA] Kurulacak kopya sağlık denetiminden geçemedi, araç kurulmadı."

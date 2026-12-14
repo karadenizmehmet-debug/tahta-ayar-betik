@@ -15,6 +15,18 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 
 Panelden (2.4.0): kilit yardımcısı `tahta-ayar --sistem-guncelle` çağırır. Yalnız bu adım çalışır, başka ayar karışmaz. JSON'da `islem: sistem-guncelle`, `paket_sayisi`, `yeniden_baslat` (`/var/run/reboot-required` var mı) bulunur. `--uygula` sistem güncellemesi yapmaz.
 
+## Kilitsiz okul: panelden uzaktan yönetim (2.5.0)
+
+Kilit kurulmayan okulda betik ayarları panelden alır.
+
+1. Panel → Tahtalar → **Betikli okul** → okulu seç → **Kurulum dosyası indir**. İnen `tahta-kurulum.sh` içinde `UZAK` bölümüne okul kimliği ve panelin açık anahtarı yazılmıştır (gizli değil).
+2. Tahtada USB'den bu dosyayla **Kur** ("Aracı tahtaya kur" seçili). `/etc/tahta-ayar/uzak.json` yazılır (okul, anahtar, tahta kimliği) ve `tahta-ayar-cek.service` kurulur. Tahta adı verilirse panelde o ad görünür.
+3. Panelde adımları, yer imlerini, "Sistemi güncelle"yi ve isteğe bağlı yeni betik dosyasını seçip **Gönder**: imzalı paket Firestore `betikPaket/<okul>` belgesine yazılır, paket sürümü bir artar.
+4. Tahta her açılışta `tahta-ayar --cek` ile paketi bir kez okur. İmza (Ed25519, `openssl pkeyutl`) ve okul tutmazsa hiçbir şey yapılmaz. Sürüm yeniyse önce işaretlenir (`/var/lib/tahta-kurulum/uzak-surum`), sonra sırayla: betik sürümü (sha256, `bash -n`, `--saglik`; LISTELER ve UZAK korunur), yer imleri, ayar adımları, sistem güncellemesi. Sonuç `betikDurum/<okul>--<tahta>` belgesine yazılır; paket yeni değilse hiçbir şey yazılmaz.
+5. Yeniden başlatma yapılmaz; gerekirse durumda `yenidenBaslat` görünür. Servis `Type=exec`: açılışı ve giriş ekranını bekletmez.
+
+Kilit kurulunca (`--esitle`) servis kaldırılır, `--cek` çalışmaz; kilit kaldırılınca geri gelir. Test: `sudo bash testler/uzak-cek.sh` (digitalpano deposu yanında olmalı).
+
 ## İki mod (2.2.0)
 
 Mod kendiliğinden algılanır, sorulmaz.
