@@ -9,6 +9,12 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 3. Yetki gereken ilk işlemde `etapadmin` parolası sorulur. Parola hiçbir dosyaya yazılmaz, pencere kapanınca unutulur.
 4. "Aracı tahtaya kur" seçiliyken **Kur**'a bas. Araç `/usr/local/bin/tahta-ayar` olarak kurulur, menüde yalnızca `etapadmin` hesabında görünür.
 
+## Pardus / ETAP güncellemesi (2.3.0, panelden 2.4.0)
+
+"Pardus/ETAP güncellemelerini kur" adımı (`guncelle`) Pardus'un önerdiği gibi `apt full-upgrade` yapar: yeni paket isteyen güncellemeler (çekirdek, ETAP bileşenleri) de kurulur. Önce `apt-get -s full-upgrade` ile denenir. `lightdm`, `eta-*`, `pardus-*`, `xorg`, `python3`, `nodejs` gibi önemli bir paket kaldırılacaksa tam güncelleme yapılmaz, yalnız `upgrade` kurulur. Ayar dosyaları korunur (`--force-confold`). Yarım kalmış kurulum önce `dpkg --configure -a` ile bitirilir; Pardus Güncelleyici çalışıyorsa 5 dk beklenir. Flatpak uygulaması varsa onlar da güncellenir. Yeniden başlatma gerekirse yazılır.
+
+Panelden (2.4.0): kilit yardımcısı `tahta-ayar --sistem-guncelle` çağırır. Yalnız bu adım çalışır, başka ayar karışmaz. JSON'da `islem: sistem-guncelle`, `paket_sayisi`, `yeniden_baslat` (`/var/run/reboot-required` var mı) bulunur. `--uygula` sistem güncellemesi yapmaz.
+
 ## İki mod (2.2.0)
 
 Mod kendiliğinden algılanır, sorulmaz.

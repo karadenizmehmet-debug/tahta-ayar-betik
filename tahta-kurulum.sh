@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.2.0"
+SURUM="2.4.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -26,7 +26,10 @@ SURUM="2.2.0"
 #   tahta-ayar --yer-imleri='[{"ad":"EBA","url":"https://www.eba.gov.tr"}]'  (ya da =@dosya)
 #   tahta-ayar --durum                            -> salt okunur, root gerekmez
 #   tahta-ayar --sifirla=betik | --sifirla=fabrika
-#   Panel yolunda sistem güncellemesi, tahta adı (hostname) ve araç kurulumu yapılmaz.
+#   tahta-ayar --sistem-guncelle                 -> yalnız Pardus/ETAP güncellemesi (2.4.0); JSON'da
+#                                                   paket_sayisi ve yeniden_baslat alanları
+#   Panel yolunda tahta adı (hostname) ve araç kurulumu yapılmaz. Sistem güncellemesi yalnız
+#   --sistem-guncelle ile, başka adımla karışmadan yapılır.
 #
 # İki mod (2.2.0), kendiliğinden algılanır, sorulmaz:
 #   Yönetilen  : /opt/tahta-kilit var. Otomatik girişi kilit yapar (99-tahta-kilit.conf),
@@ -38,7 +41,7 @@ SURUM="2.2.0"
 #     Kilit kurulunca ve kaldırılınca kilit bunu çağırır. =panel/=usb kurulum yolunu kaydeder.
 #
 # Kurulumda yapılanlar (tüm kullanıcılar için):
-#   - Önce sistem güncellemesi (ETAP kurulum belgesinin önerdiği ilk adım, isteğe bağlı)
+#   - Önce Pardus/ETAP güncellemeleri: apt full-upgrade + flatpak (2.3.0, isteğe bağlı)
 #   - Chrome/Chromium: uBlock Origin Lite, ana sayfa düğmesi + adresi, yer imleri doğrudan çubukta
 #   - Firefox: uBlock Origin, ana sayfa, yer imleri doğrudan çubukta
 #   - ogretmen masaüstüne "Öğretmen Dosyaları" klasörü ve branş klasörleri
@@ -116,7 +119,7 @@ SECIM_DOSYA = os.path.expanduser("~/.config/tahta-ayar/secimler.json")
 
 # (anahtar, etiket, varsayılan olarak seçili mi)
 ADIMLAR = [
-    ("guncelle", "Sistemi güncelle (birkaç dakika sürebilir)", True),
+    ("guncelle", "Pardus/ETAP güncellemelerini kur (birkaç dakika sürebilir)", True),
     ("chrome", "Chrome ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
     ("firefox", "Firefox ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
     ("varsayilan", "Varsayılan tarayıcı Chrome olsun", True),
@@ -1571,11 +1574,14 @@ MOD_VERILDI=0
 YER_IMI_KAYNAK=""
 KURULUM_YOLU=""
 PANEL_ADIMLARI="chrome firefox varsayilan klasor temizlik saat"
+SISTEM_GUNCELLE=0
+GUNCELLENEN=0
 PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
     --kur) MOD="kur"; MOD_VERILDI=1 ;;
     --uygula) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --sistem-guncelle) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1; SISTEM_GUNCELLE=1 ;;
     --durum) MOD="durum"; MOD_VERILDI=1 ;;
     --sifirla) MOD="sifirla"; MOD_VERILDI=1 ;;
     --sifirla=betik) MOD="sifirla"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
@@ -1616,6 +1622,9 @@ if [ "$PANEL" -eq 1 ]; then
   fi
   if [ "$MOD" = "yer-imleri" ]; then
     ADIMLAR="chrome firefox kayit"
+  elif [ "$MOD" = "kur" ] && [ "$SISTEM_GUNCELLE" -eq 1 ]; then
+    # Panelden sistem güncellemesi: başka adım yok, --guncellemesiz yok sayılır
+    ADIMLAR="guncelle kayit"; GUNCELLE=1
   elif [ "$MOD" = "kur" ]; then
     [ "$ADIMLAR_VERILDI" -eq 1 ] || ADIMLAR="$PANEL_VARSAYILAN"
     A=""
@@ -1774,7 +1783,7 @@ cikti_bitir() {
     cat "$CIKTI_GUNLUK" >> "$KAYIT_DOSYA" 2>/dev/null
   fi
   local ozet
-  ozet="$(O_KOD="$kod" O_MOD="$MOD" O_SURUM="$SURUM" O_ADIMLAR="$ADIMLAR" O_BAS="$BASLANGIC" \
+  ozet="$(O_KOD="$kod" O_MOD="$MOD" O_SISTEM="$SISTEM_GUNCELLE" O_PAKET="$GUNCELLENEN" O_SURUM="$SURUM" O_ADIMLAR="$ADIMLAR" O_BAS="$BASLANGIC" \
     O_UYARI="$PANEL_UYARI" python3 - "$CIKTI_GUNLUK" <<'PY'
 import json, os, re, sys, time
 e = os.environ
@@ -1793,6 +1802,10 @@ if e.get("O_UYARI"):
 kod = int(e["O_KOD"])
 sonuc = "hata" if kod != 0 or hatalar else ("uyari" if uyarilar else "tamam")
 islem = {"kur": "uygula", "sifirla": "sifirla-betik", "fabrika": "sifirla-fabrika"}.get(e["O_MOD"], e["O_MOD"])
+ek = {}
+if e.get("O_SISTEM") == "1":
+    islem = "sistem-guncelle"
+    ek = {"paket_sayisi": int(e.get("O_PAKET") or 0), "yeniden_baslat": os.path.exists("/var/run/reboot-required")}
 print(json.dumps({
     "islem": islem,
     "sonuc": sonuc,
@@ -1804,6 +1817,7 @@ print(json.dumps({
     "hatalar": hatalar[-20:],
     "zaman": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     "sure_sn": int(time.time()) - int(e["O_BAS"]),
+    **ek,
 }, ensure_ascii=False))
 PY
 )"
@@ -2346,22 +2360,53 @@ if [ -r /etc/os-release ]; then
   echo "[BİLGİ] Sistem: ${PRETTY_NAME:-bilinmiyor}"
 fi
 
-# ---------- 0) Sistem güncellemesi ----------
-if adim guncelle; then
-  echo "[...] Sistem güncelleniyor, birkaç dakika sürebilir..."
+# ---------- 0) Sistem güncellemesi (Pardus / ETAP, 2.3.0) ----------
+# Pardus'un önerdiği gibi full-upgrade: yeni paket isteyen güncellemeler (çekirdek,
+# ETAP bileşenleri) de kurulur. Önce deneme yapılır; önemli bir paket kaldırılacaksa
+# full-upgrade yapılmaz, yalnız güvenli kısım (upgrade) kurulur.
+KORUNAN_PAKETLER='^(lightdm|lightdm-.*|eta-.*|pardus-.*|xserver-xorg|xserver-xorg-core|xorg|python3|python3-gi|nodejs|network-manager|systemd|sudo|google-chrome-stable|firefox|firefox-esr)$'
+sistem_guncelle() {
   export DEBIAN_FRONTEND=noninteractive
-  APT_SEC=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
-  if apt-get update -qq; then
-    if ! apt-get "${APT_SEC[@]}" upgrade; then
+  local APT_SEC=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=300)
+  local yarim kaldirilacak sayi
+  # Yarıda kalmış eski bir kurulum varsa önce onu bitir
+  dpkg --configure -a >/dev/null 2>&1 || true
+  if ! apt-get -o DPkg::Lock::Timeout=300 update -qq; then
+    echo "[UYARI] Paket listesi alınamadı (internet yok?). Güncelleme atlandı."
+    return 0
+  fi
+  yarim="$(apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null)"
+  sayi="$(printf '%s\n' "$yarim" | grep -c '^Inst ' || true)"
+  kaldirilacak="$(printf '%s\n' "$yarim" | awk '/^Remv /{print $2}' | grep -E "$KORUNAN_PAKETLER" || true)"
+  GUNCELLENEN="${sayi:-0}"
+  if [ "${sayi:-0}" -eq 0 ]; then
+    echo "[OK] Pardus/ETAP güncel, kurulacak güncelleme yok."
+  elif [ -n "$kaldirilacak" ]; then
+    echo "[UYARI] Tam güncelleme şu önemli paketleri kaldıracaktı, yapılmadı: $(echo $kaldirilacak)"
+    echo "[...] Yalnız güvenli güncellemeler kuruluyor..."
+    apt-get "${APT_SEC[@]}" upgrade || echo "[UYARI] Güncelleme başarısız, diğer ayarlara devam ediliyor."
+  else
+    echo "[...] $sayi Pardus/ETAP güncellemesi kuruluyor, birkaç dakika sürebilir..."
+    if ! apt-get "${APT_SEC[@]}" full-upgrade; then
       echo "[UYARI] Güncelleme hata verdi, onarılıyor (apt install -f, dpkg --configure -a)..."
       apt-get "${APT_SEC[@]}" install -f
       dpkg --configure -a
-      apt-get "${APT_SEC[@]}" upgrade || echo "[UYARI] Güncelleme yine başarısız, diğer ayarlara devam ediliyor."
+      apt-get "${APT_SEC[@]}" full-upgrade || echo "[UYARI] Güncelleme yine başarısız, diğer ayarlara devam ediliyor."
     fi
-    echo "[OK] Sistem güncellemesi bitti."
-  else
-    echo "[UYARI] Paket listesi alınamadı (internet yok?). Güncelleme atlandı."
+    echo "[OK] Pardus/ETAP güncellemesi bitti."
   fi
+  # Mağazadan kurulan flatpak uygulamaları (varsa)
+  if command -v flatpak >/dev/null 2>&1 && [ -n "$(flatpak list --system --app 2>/dev/null)" ]; then
+    echo "[...] Flatpak uygulamaları güncelleniyor..."
+    flatpak update --system -y --noninteractive >/dev/null 2>&1 \
+      && echo "[OK] Flatpak güncel." || echo "[UYARI] Flatpak güncellemesi başarısız."
+  fi
+  if [ -f /var/run/reboot-required ]; then
+    echo "[BİLGİ] Güncellemenin tamamlanması için tahta yeniden başlatılmalı."
+  fi
+}
+if adim guncelle; then
+  sistem_guncelle
 else
   echo "[ATLANDI] Sistem güncellemesi"
 fi

@@ -101,6 +101,36 @@ dogrula "uyarıda tahta adı" 'alan "$CIKTI" uyarilar | grep -q "Tahta adı"'
 dogrula "hostname değişmedi" '[ "$(hostname)" != deneme ]'
 dogrula "son-uygulama.json yazıldı" '[ "$(alan "$(cat "$KOK/var/lib/tahta-kurulum/son-uygulama.json")" islem)" = uygula ]'
 
+echo "== 7) --sistem-guncelle: yalnız Pardus/ETAP güncellemesi (sahte apt) =="
+SAHTE="$KOK/sahte-bin"; mkdir -p "$SAHTE"
+cat > "$SAHTE/apt-get" <<'E'
+#!/bin/bash
+echo "apt-get $*" >> "$SAHTE_GUNLUK"
+case " $* " in *" -s "*) case "$SENARYO" in
+  normal) echo "Inst linux-image-6.1.0-99 (x)"; echo "Inst eta-ornek (y)" ;;
+  tehlike) echo "Inst foo (x)"; echo "Remv lightdm [1]" ;; esac ;; esac
+exit 0
+E
+printf '#!/bin/bash\nexit 0\n' > "$SAHTE/dpkg"; chmod +x "$SAHTE"/*
+export SAHTE_GUNLUK="$KOK/apt.log"
+: > "$SAHTE_GUNLUK"
+CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=normal bash "$BETIK" --sistem-guncelle)"; RC=$?
+dogrula "rc=0, tek satır JSON" '[ "$RC" -eq 0 ] && tek_satir_json "$CIKTI"'
+dogrula "islem sistem-guncelle" '[ "$(alan "$CIKTI" islem)" = sistem-guncelle ]'
+dogrula "adımlar yalnız guncelle" '[ "$(alan "$CIKTI" adimlar)" = "[\"guncelle\"]" ]'
+dogrula "paket_sayisi 2" '[ "$(alan "$CIKTI" paket_sayisi)" = 2 ]'
+dogrula "yeniden_baslat alanı var" '[ -n "$(alan "$CIKTI" yeniden_baslat)" ]'
+dogrula "full-upgrade çalıştı" 'grep -v " -s " "$SAHTE_GUNLUK" | grep -q " full-upgrade"'
+: > "$SAHTE_GUNLUK"
+CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=tehlike bash "$BETIK" --sistem-guncelle)"; RC=$?
+dogrula "lightdm kaldırılacaksa: uyarı" '[ "$(alan "$CIKTI" sonuc)" = uyari ] && alan "$CIKTI" uyarilar | grep -q lightdm'
+dogrula "lightdm kaldırılacaksa: full-upgrade yok, upgrade var" '! grep -v " -s " "$SAHTE_GUNLUK" | grep -q full-upgrade && grep -q " upgrade" "$SAHTE_GUNLUK"'
+: > "$SAHTE_GUNLUK"
+CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=yok bash "$BETIK" --sistem-guncelle --guncellemesiz)"; RC=$?
+dogrula "güncel: tamam, paket_sayisi 0" '[ "$(alan "$CIKTI" sonuc)" = tamam ] && [ "$(alan "$CIKTI" paket_sayisi)" = 0 ]'
+: > "$SAHTE_GUNLUK"
+dogrula "--uygula güncelleme yapmaz" 'CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=normal bash "$BETIK" --uygula --adimlar=saat)"; [ -z "$(alan "$CIKTI" paket_sayisi)" ] && ! grep -q apt-get "$SAHTE_GUNLUK"'
+
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
 [ "$KALDI" -eq 0 ]
