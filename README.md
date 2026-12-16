@@ -31,6 +31,10 @@ Kilit kurulmayan okulda betik ayarları panelden alır.
 
 Kilit kurulunca (`--esitle`) servis kaldırılır, `--cek` çalışmaz; kilit kaldırılınca geri gelir. Test: `sudo bash testler/uzak-cek.sh` (digitalpano deposu yanında olmalı).
 
+### Tek tahtaya paket (2.6.0)
+
+Panelde Betikli → Tahtalar listesinde bir tahtanın **Bu tahtaya gönder…** düğmesi, aynı seçimlerle yalnız o tahtaya paket gönderir: `betikPaket/<okul>--<tahta>`, gövde türü `betik-tahta` (okul ve tahta kimliği imzalı gövdededir). Tahta açılışta önce okul paketini, sonra kendi paketini okur; ikisinin sürümü ayrı tutulur (`uzak-surum`, `uzak-tahta-surum`). İkisi aynı açılışta yeniyse önce okulunki uygulanır, çakışan ayarda tahtanınki kalır. Sonuçta `paket` okul paketi, `tahtaPaket` tahta paketi sürümüdür; Firestore kuralı `tahtaPaket` alanını tanımıyorsa (403) sonuç bu alan olmadan yeniden yazılır. Başka tahtanın ya da okul türündeki paket tahta yerine konursa uygulanmaz. Liste yalnız en az bir paketi uygulamış tahtaları gösterir: yeni tahtaya önce okul paketi gider.
+
 ## İki mod (2.2.0)
 
 Mod kendiliğinden algılanır, sorulmaz.
