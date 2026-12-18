@@ -1675,6 +1675,8 @@ if [ "$GUNCELLE" -eq 0 ]; then
   ADIMLAR=" $ADIMLAR "
   ADIMLAR="${ADIMLAR// guncelle / }"
 fi
+# İlerleme işareti (2.7.0): Kilit-Pano kurulum penceresi adımları buradan izler. Yalnız TAHTA_ADIM_ISARET=1 iken yazılır.
+isaret() { [ "${TAHTA_ADIM_ISARET:-}" = "1" ] && echo "@@ADIM $1"; return 0; }
 adim() {
   case " $ADIMLAR " in *" $1 "*) return 0 ;; esac
   return 1
@@ -2927,6 +2929,7 @@ sistem_guncelle() {
     echo "[BİLGİ] Güncellemenin tamamlanması için tahta yeniden başlatılmalı."
   fi
 }
+adim guncelle && isaret guncelle
 if adim guncelle; then
   sistem_guncelle
 else
@@ -2957,6 +2960,7 @@ PY
   echo "[OK] Chrome politikası: $dizin/$CHROME_DOSYA"
 }
 
+adim chrome && isaret chrome
 if adim chrome; then
 BULUNDU=0
 if [ -d /opt/google/chrome ] || command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1; then
@@ -3030,6 +3034,7 @@ PY
   fi
 }
 
+adim firefox && isaret firefox
 if ! adim firefox; then
   echo "[ATLANDI] Firefox ayarları"
 elif command -v firefox >/dev/null 2>&1 || command -v firefox-esr >/dev/null 2>&1; then
@@ -3048,6 +3053,7 @@ fi
 
 # ---------- 3) Otomatik oturum açma ----------
 # Yönetilen modda kilit yapar (99-tahta-kilit.conf), tek başına modda betik.
+adim giris && isaret giris
 if ! adim giris; then
   echo "[ATLANDI] Otomatik giriş"
 elif yonetilen_mi; then
@@ -3057,6 +3063,7 @@ else
 fi
 
 # ---------- 4) Masaüstü "Öğretmen Dosyaları" ----------
+adim klasor && isaret klasor
 if ! adim klasor; then
   echo "[ATLANDI] $KLASOR_ADI klasörü"
 elif getent passwd "$KULLANICI" >/dev/null; then
@@ -3102,6 +3109,7 @@ with open(yol, "w", encoding="utf-8") as f:
 PY
 }
 
+adim varsayilan && isaret varsayilan
 if adim varsayilan; then
   CHROME_DESKTOP=""
   for d in google-chrome.desktop chromium.desktop chromium-browser.desktop; do
@@ -3139,6 +3147,7 @@ else
 fi
 
 # ---------- 6) Disk temizliği ----------
+adim temizlik && isaret temizlik
 if adim temizlik; then
   ONCE="$(df --output=avail -B1M / | tail -1 | tr -d ' ')"
   apt-get clean
@@ -3159,6 +3168,7 @@ else
 fi
 
 # ---------- 7) Saat eşitleme ----------
+adim saat && isaret saat
 if adim saat; then
   timedatectl set-timezone Europe/Istanbul 2>/dev/null
   timedatectl set-ntp true 2>/dev/null
@@ -3208,6 +3218,7 @@ if [ -n "$TAHTA_ADI" ]; then
 fi
 
 # ---------- 9) Aracı tahtaya kur (zamanlayıcı yok) ----------
+adim oto && isaret oto
 if adim oto; then
   KAYNAK="$(readlink -f "$0")"
   KURULU_SURUM="$(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
