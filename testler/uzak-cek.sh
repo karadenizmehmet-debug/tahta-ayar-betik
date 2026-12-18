@@ -213,6 +213,26 @@ bash "$KURULU" --cek >/dev/null
 dogrula "günlük zil sınırı dolunca Firestore okunmaz" '[ ! -s "$KOK/fs/okuma" ]'
 rm -f "$KOK/run/tahta-ayar/zil-sayac"
 
+echo "== 8) Tahta kimliği donanımdan (2.7.0): aynı okul + aynı donanım = aynı kimlik =="
+# "Aracı tahtaya kur"daki uzak.json yazan parça betikten çıkarılıp sahte /sys ile çalıştırılır
+sed -n "/<<'PY2'$/,/^PY2$/p" "$BETIK" | sed '1d;$d' > "$KOK/kimlik.py"
+kimlik() { # $1: sahte kök, $2: okul, $3: uzak.json
+  U_OKUL="$2" U_ANAHTAR="$ACIK" U_KOK="$1" python3 "$KOK/kimlik.py" "$3" >/dev/null && alan "$3" tahta; }
+H="$KOK/hw"; mkdir -p "$H/sys/class/dmi/id" "$H/sys/class/net/enp1s0/device" "$H/sys/class/net/wlp2s0/device" "$H/sys/class/net/wlp2s0/wireless"
+echo "4C4C4544-0042-3510-8057-B4C04F4B4E32" > "$H/sys/class/dmi/id/product_uuid"
+echo "aa:bb:cc:dd:ee:01" > "$H/sys/class/net/enp1s0/address"; echo "aa:bb:cc:dd:ee:02" > "$H/sys/class/net/wlp2s0/address"
+K1="$(kimlik "$H" nimetullah "$KOK/u1.json")"; K2="$(kimlik "$H" nimetullah "$KOK/u2.json")"
+dogrula "anakart UUID: biçim t-<10 hex>, yeniden kurulumda aynı" '[[ "$K1" =~ ^t-[0-9a-f]{10}$ ]] && [ "$K1" = "$K2" ]'
+dogrula "başka okulda başka kimlik" '[ "$(kimlik "$H" baska-okul "$KOK/u3.json")" != "$K1" ]'
+echo "00000000-0000-0000-0000-000000000000" > "$H/sys/class/dmi/id/product_uuid"
+M1="$(kimlik "$H" nimetullah "$KOK/u4.json")"; M2="$(kimlik "$H" nimetullah "$KOK/u5.json")"
+dogrula "UUID boşsa kablolu ağ kartı MAC'i (kablosuz değil)" '[[ "$M1" =~ ^t-[0-9a-f]{10}$ ]] && [ "$M1" = "$M2" ] && [ "$M1" != "$K1" ]'
+rm -rf "$H/sys"
+R1="$(kimlik "$H" nimetullah "$KOK/u6.json")"
+dogrula "donanım yoksa eski yol (ad + rastgele)" '[[ "$R1" =~ -[0-9a-f]{6}$ ]] && [[ ! "$R1" =~ ^t- ]]'
+printf '{"okul":"nimetullah","anahtar":"%s","tahta":"eski-kimlik-123456"}' "$ACIK" > "$KOK/u7.json"
+dogrula "aynı okulda var olan kimlik korunur" '[ "$(kimlik "$H" nimetullah "$KOK/u7.json")" = eski-kimlik-123456 ]'
+
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
 [ "$KALDI" -eq 0 ]

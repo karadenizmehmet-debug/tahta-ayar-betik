@@ -3275,7 +3275,7 @@ EOF
     echo "[OK] Araç kuruldu: $KURULU_YOL ($(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)), $OTO_DURUM."
     # 2.5.0: panelden indirilen betikte okul bilgisi varsa uzaktan yönetim kurulur (tahta kimliği bir kez üretilir)
     if [ -n "$UZAK_OKUL" ] && [ -n "$UZAK_ANAHTAR" ]; then
-      U_OKUL="$UZAK_OKUL" U_ANAHTAR="$UZAK_ANAHTAR" python3 - "$KOK$UZAK_AYAR" <<'PY2'
+      U_OKUL="$UZAK_OKUL" U_ANAHTAR="$UZAK_ANAHTAR" U_KOK="$KOK" python3 - "$KOK$UZAK_AYAR" <<'PY2'
 import json, os, re, secrets, socket, sys
 yol, e = sys.argv[1], os.environ
 try:
@@ -3284,8 +3284,34 @@ except (OSError, ValueError):
     eski = {}
 tahta = eski.get("tahta") if eski.get("okul") == e["U_OKUL"] else None
 if not tahta:
-    ad = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().lower()).strip("-")[:40] or "tahta"
-    tahta = ad + "-" + secrets.token_hex(3)
+    # 2.7.0: kimlik donanımdan (okul + anakart UUID ya da kablolu ağ kartı MAC'i). Kaldırıp kurunca ve Pardus sıfırdan
+    # kurulunca aynı kalır: paneldeki ad ve kayıt korunur. Donanım okunamazsa eski yol (bilgisayar adı + rastgele).
+    import hashlib
+    kok = e.get("U_KOK", "")
+    def oku(y):
+        try:
+            return open(kok + y, encoding="ascii", errors="ignore").read().strip().lower()
+        except OSError:
+            return ""
+    hw = oku("/sys/class/dmi/id/product_uuid")
+    if not re.fullmatch(r"[0-9a-f-]{32,36}", hw) or len(set(hw.replace("-", ""))) <= 1 or hw.replace("-", "") == "03000200040005000006000700080009":
+        hw = ""
+    if not hw:
+        try:
+            adlar = sorted(os.listdir(kok + "/sys/class/net"))
+        except OSError:
+            adlar = []
+        for n in sorted(adlar, key=lambda n: (not n.startswith(("en", "eth")), n)):
+            d = kok + "/sys/class/net/" + n
+            m = oku("/sys/class/net/" + n + "/address")
+            if os.path.exists(d + "/device") and not os.path.exists(d + "/wireless") and re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", m) and m != "00:00:00:00:00:00":
+                hw = "mac:" + m
+                break
+    if hw:
+        tahta = "t-" + hashlib.sha256((e["U_OKUL"] + "|" + hw).encode()).hexdigest()[:10]
+    else:
+        ad = re.sub(r"[^a-z0-9-]+", "-", socket.gethostname().lower()).strip("-")[:40] or "tahta"
+        tahta = ad + "-" + secrets.token_hex(3)
 os.makedirs(os.path.dirname(yol), exist_ok=True)
 with open(yol + ".yeni", "w", encoding="utf-8") as f:
     json.dump({"okul": e["U_OKUL"], "anahtar": e["U_ANAHTAR"], "tahta": tahta}, f)
