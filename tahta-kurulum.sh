@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.7.0"
+SURUM="2.7.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1901,7 +1901,7 @@ if [ "$MOD" = "cek" ]; then
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -2013,6 +2013,104 @@ def denetle(belge, tur, ad):
         bozuk.append(ad + ": bu tahta için değil")
         return None
     return g, alan
+
+# ---- Ekranda bildirim (2.7.0): kilitsiz tahtada iş sürerken ortada "güncelleniyor, lütfen bekleyiniz",
+# bitince "iyi dersler" yazar ve kalkar. Açık grafik oturumun kullanıcısıyla küçük bir GTK penceresi çalışır;
+# durum /run/tahta-ayar/bildirim.json'dan okunur. Oturum yoksa (giriş ekranı) bir şey gösterilmez.
+BILDIRIM_DIZIN = (e.get("C_KOK") or "") + "/run/tahta-ayar"
+BILDIRIM_DURUM = BILDIRIM_DIZIN + "/bildirim.json"
+BILDIRIM_PENCERE = r'''
+import json, sys, time, gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk
+YOL = sys.argv[1]
+CSS = b"""
+window { background: transparent; }
+.kart { background: #1e3a5f; border-radius: 18px; padding: 34px 48px; }
+.baslik { color: #ffffff; font-size: 30px; font-weight: 600; }
+.alt { color: #c8d6e8; font-size: 20px; }
+.kart.bitti { background: #1f7a4d; }
+.kart.hata { background: #9b2c2c; }
+"""
+p = Gtk.CssProvider(); p.load_from_data(CSS)
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+w = Gtk.Window(type=Gtk.WindowType.POPUP)
+w.set_keep_above(True); w.set_position(Gtk.WindowPosition.CENTER)
+ekran = w.get_screen(); gorsel = ekran.get_rgba_visual()
+if gorsel: w.set_visual(gorsel); w.set_app_paintable(True)
+kart = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); kart.get_style_context().add_class("kart")
+ust = Gtk.Box(spacing=18); don = Gtk.Spinner(); don.set_size_request(40, 40); don.start()
+b = Gtk.Label(label="Tahta güncelleniyor"); b.get_style_context().add_class("baslik"); ust.set_halign(Gtk.Align.CENTER)
+ust.pack_start(don, False, False, 0); ust.pack_start(b, False, False, 0)
+a = Gtk.Label(label="Lütfen bekleyiniz, birkaç dakika sürebilir."); a.get_style_context().add_class("alt"); a.set_xalign(0.5); a.set_justify(Gtk.Justification.CENTER)
+kart.pack_start(ust, False, False, 0); kart.pack_start(a, False, False, 0)
+w.add(kart); w.show_all()
+bas = time.time(); bitti = [False]
+def bak():
+    try:
+        d = json.load(open(YOL, encoding="utf-8"))
+    except Exception:
+        d = {}
+    if bitti[0]:
+        return False
+    if d.get("durum") in ("bitti", "hata") or time.time() - bas > 5 * 3600:
+        bitti[0] = True
+        don.stop(); don.hide()
+        ok = d.get("durum") == "bitti"
+        kart.get_style_context().add_class("bitti" if ok else "hata")
+        b.set_text("Güncelleme bitti" if ok else "Güncelleme tamamlanamadı")
+        a.set_text("İyi dersler!" if ok else "Tahta kullanılabilir. Ayrıntı panelde.")
+        w.set_position(Gtk.WindowPosition.CENTER)
+        GLib.timeout_add_seconds(6, Gtk.main_quit)
+        return False
+    if d.get("yazi"):
+        a.set_text(d["yazi"])
+    return True
+GLib.timeout_add(1000, bak)
+Gtk.main()
+'''
+bildirim_acik = [False]
+def oturum_bul():
+    # Açık grafik oturum: DISPLAY'i olan, uid >= 1000 bir süreç; XAUTHORITY'si ya da ev dizinindeki .Xauthority
+    import pwd
+    for pid in sorted(os.listdir("/proc"), key=lambda x: (not x.isdigit(), x)):
+        if not pid.isdigit():
+            continue
+        try:
+            uid = os.stat("/proc/" + pid).st_uid
+            if uid < 1000:
+                continue
+            ort = dict(x.split("=", 1) for x in open("/proc/%s/environ" % pid, "rb").read().decode("utf-8", "replace").split("\0") if "=" in x)
+        except (OSError, ValueError):
+            continue
+        if ort.get("DISPLAY"):
+            try:
+                kul = pwd.getpwuid(uid)
+            except KeyError:
+                continue
+            xa = ort.get("XAUTHORITY") or os.path.join(kul.pw_dir, ".Xauthority")
+            return kul.pw_name, ort["DISPLAY"], xa
+    return None
+def bildirim(durum, yazi=""):
+    if e.get("C_KOK"):
+        # Testte yalnız durum dosyası yazılır
+        os.makedirs(BILDIRIM_DIZIN, exist_ok=True)
+        yaz(BILDIRIM_DURUM, json.dumps({"durum": durum, "yazi": yazi}, ensure_ascii=False))
+        return
+    try:
+        os.makedirs(BILDIRIM_DIZIN, exist_ok=True)
+        yaz(BILDIRIM_DURUM, json.dumps({"durum": durum, "yazi": yazi}, ensure_ascii=False))
+        if durum == "suruyor" and not bildirim_acik[0]:
+            o = oturum_bul()
+            if not o:
+                return
+            pencere = BILDIRIM_DIZIN + "/bildirim.py"
+            yaz(pencere, BILDIRIM_PENCERE)
+            subprocess.Popen(["runuser", "-u", o[0], "--", "env", "DISPLAY=" + o[1], "XAUTHORITY=" + o[2], "python3", pencere, BILDIRIM_DURUM],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            bildirim_acik[0] = True
+    except Exception:
+        pass
 
 def betik_cagir(*arg, zaman=600):
     try:
@@ -2173,12 +2271,14 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     else:
         tahta_surum = g["surum"]
     gunluk("== %s %d uygulanıyor (okul %s, tahta %s) ==" % (ad, g["surum"], okul, tahta))
+    bildirim("suruyor", "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     uygula(g, alan, on)
 
 # Zil çalışmasında bırakılan sistem güncellemesi: açılışta yapılır (bu açılışta bir paket zaten yaptıysa dosya silinmiştir).
 if not ZIL and os.path.exists(BEKLEYEN):
     gunluk("== Bekleyen sistem güncellemesi yapılıyor ==")
+    bildirim("suruyor", "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     sistem_guncelle()
 
@@ -2191,6 +2291,7 @@ durum = {"okul": okul, "tahta": tahta, "ad": socket.gethostname()[:60], "betik":
          "sonuc": sonuc, "ozet": ozet, "paketSayisi": paket_sayisi if paket_sayisi is not None else -1,
          "yenidenBaslat": yeniden, "zaman": int(time.time() * 1000), "sureSn": int(time.time() - bas), "tahtaPaket": tahta_surum}
 yaz(e["C_SON"], json.dumps(durum, ensure_ascii=False))
+bildirim("hata" if sonuc == "hata" else "bitti")
 gunluk("[%s] Paket (okul %d, tahta %d): %s" % ({"tamam": "OK", "uyari": "UYARI", "hata": "HATA"}[sonuc], okul_surum, tahta_surum, ozet))
 
 # ---- Sonucu panele yaz (betikDurum/<okul>--<tahta>) ----

@@ -197,6 +197,7 @@ paket '{"okul":"nimetullah","surum":8,"adimlar":["chrome"],"sistem":true,"sistem
 echo cek > "$KOK/fs/zil"
 TAHTA_TEST_DINLE_TUR=1 bash "$KURULU" --dinle >/dev/null
 dogrula "zil doğru kutudan alındı" 'grep -q "^/tahta-ayar/nimetullah--tahta-6a-abc123$" "$KOK/fs/zil-yol"'
+dogrula "ekran bildirimi bitti durumunda (2.7.0)" 'grep -q "\"durum\": \"bitti\"" "$KOK/run/tahta-ayar/bildirim.json"'
 dogrula "paket 8 hemen uygulandı" '[ -f "$D" ] && [ "$(oz "$D" paket)" = 8 ] && oz "$D" ozet | grep -q "ayarlar"'
 dogrula "sistem güncellemesi açılışa bırakıldı" 'oz "$D" ozet | grep -q "sistem güncellemesi açılışta yapılacak" && [ "$(oz "$D" paketSayisi)" = -1 ] && [ -f "$BEK" ]'
 dogrula "zil işareti tüketildi, sayaç 1" '[ ! -f "$KOK/run/tahta-ayar/zil" ] && grep -q " 1$" "$KOK/run/tahta-ayar/zil-sayac"'
