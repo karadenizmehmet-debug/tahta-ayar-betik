@@ -13,6 +13,8 @@ SURUM="2.7.0"
 #        (adımlar: guncelle chrome firefox varsayilan klasor temizlik saat kayit oto)
 #   bash tahta-kurulum.sh --kur --tahta-adi=tahta-6a  -> tahta adını değiştir
 #   bash tahta-kurulum.sh --sifirla               -> sadece bu betiğin ayarlarını geri al
+#   bash tahta-kurulum.sh --kaldir                -> 2.7.0: ayarları geri al ve aracı tahtadan tamamen kaldır
+#                                                    (kilit kurulu olsa da; uzaktan yönetim servisleri ve uzak.json dahil)
 #   bash tahta-kurulum.sh --fabrika               -> bu betiğin ayarları + masaüstü/görev
 #                                                    çubuğu ayarları ilk haline (yeniden başlatınca)
 #   bash tahta-kurulum.sh --guncelle              -> yeni sürüm varsa indir, imzasını denetle, kur
@@ -1576,6 +1578,7 @@ PY
 
 # ---------- Parametreler ----------
 MOD="kur"
+TAM_KALDIR=0
 GUNCELLE=1
 # Kurulum adımları. Arayüzde her biri ayrı seçilir.
 ADIMLAR="guncelle chrome firefox varsayilan giris klasor temizlik saat kayit oto"
@@ -1605,6 +1608,7 @@ for arg in "$@"; do
     --sistem-guncelle) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1; SISTEM_GUNCELLE=1 ;;
     --durum) MOD="durum"; MOD_VERILDI=1 ;;
     --sifirla) MOD="sifirla"; MOD_VERILDI=1 ;;
+    --kaldir) MOD="sifirla"; MOD_VERILDI=1; TAM_KALDIR=1 ;;
     --sifirla=betik) MOD="sifirla"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --sifirla=fabrika) MOD="fabrika"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --sifirla=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
@@ -2721,6 +2725,7 @@ fi
 if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
   echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
   echo "== Bu betiğin ayarları geri alınıyor =="
+  isaret betik-sil
   for d in $CHROME_DIZINLERI; do
     if [ -f "$d/$CHROME_DOSYA" ]; then
       rm -f "$d/$CHROME_DOSYA"
@@ -2780,7 +2785,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
   # Tahtaya kurulu araç ve otomatik güncelleme.
   # Panel yolunda ya da kilit kuruluyken araç silinmez: kilit yardımcısı onu çağırır.
   eski_kurulum_tasi
-  if [ "$PANEL" -eq 1 ] || yonetilen_mi; then
+  if [ "$PANEL" -eq 1 ] || { yonetilen_mi && [ "$TAM_KALDIR" != "1" ]; }; then
     rm -f "$SON_GUNCELLEME" "$ATLANAN_SURUM"
     echo "[BİLGİ] Tahtaya kurulu araç yerinde bırakıldı (kilit uygulaması kullanıyor)."
   elif [ -f "$KURULU_YOL" ]; then
@@ -2790,8 +2795,13 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
           "$BEKLEYEN_AYAR" "$SON_GUNCELLEME" "$ATLANAN_SURUM" "$AYAR_DIZIN/kanal"
     EV_ADMIN="$(getent passwd "$ETAP_ADMIN" | cut -d: -f6)"
     [ -n "$EV_ADMIN" ] && rm -f "$EV_ADMIN/.local/share/applications/tahta-ayar.desktop"
+    # 2.7.0: uzaktan yönetim (açılış servisi, zil dinleyici, okul bilgisi ve sürüm işaretleri)
+    systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
+    systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
+    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$SISTEM_BEKLEYEN" "$KURULUM_YOLU_DOSYA"
+    rm -rf /run/tahta-ayar
     systemctl daemon-reload
-    echo "[OK] Tahtaya kurulu araç ve otomatik güncelleme kaldırıldı."
+    echo "[OK] Tahtaya kurulu araç, otomatik güncelleme ve uzaktan yönetim kaldırıldı."
   fi
   if yonetilen_mi; then
     echo "[OK] Tarayıcı ayarları ve tahta adı geri alındı. Otomatik giriş kilitte, dokunulmadı."
