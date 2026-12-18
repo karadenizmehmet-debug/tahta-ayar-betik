@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.6.0"
+SURUM="2.7.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -31,6 +31,10 @@ SURUM="2.6.0"
 #                                                   2.6.0: ardından bu tahtaya özel paketi (betikPaket/<okul>--<tahta>)
 #                                                   aynı biçimde uygular; çakışan ayarda tahtanınki kalır.
 #                                                   Açılışta tahta-ayar-cek.service çağırır (kilit kuruluysa çalışmaz).
+#   tahta-ayar --dinle                           -> 2.7.0: panelin "zilini" bekler (tahta-ayar-dinle.service). Panel paketi
+#                                                   gönderince yedek hattan (ppng.io) "cek" gelir; tahta hemen --cek çalıştırır.
+#                                                   Zil yalnız tetikler, güvenlik imzalı Firestore paketindedir.
+#   tahta-ayar --servis-esitle                   -> 2.7.0: uzaktan yönetim servislerini düzeltir (betik yenilenince)
 #   tahta-ayar --sistem-guncelle                 -> yalnız Pardus/ETAP güncellemesi (2.4.0); JSON'da
 #                                                   paket_sayisi ve yeniden_baslat alanları
 #   Panel yolunda tahta adı (hostname) ve araç kurulumu yapılmaz. Sistem güncellemesi yalnız
@@ -1596,6 +1600,8 @@ for arg in "$@"; do
     --kur) MOD="kur"; MOD_VERILDI=1 ;;
     --uygula) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --cek) MOD="cek"; MOD_VERILDI=1 ;;
+    --dinle) MOD="dinle"; MOD_VERILDI=1 ;;
+    --servis-esitle) MOD="servis-esitle"; MOD_VERILDI=1 ;;
     --sistem-guncelle) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1; SISTEM_GUNCELLE=1 ;;
     --durum) MOD="durum"; MOD_VERILDI=1 ;;
     --sifirla) MOD="sifirla"; MOD_VERILDI=1 ;;
@@ -1718,17 +1724,25 @@ UZAK_SURUM="$DURUM_DIZIN/uzak-surum"
 UZAK_TAHTA_SURUM="$DURUM_DIZIN/uzak-tahta-surum"
 SON_CEK="$DURUM_DIZIN/son-cek.json"
 CEK_SERVIS="/etc/systemd/system/tahta-ayar-cek.service"
+# 2.7.0: zil dinleyici. Panel paket gönderince hemen uygulanır (kilit uygulamasındaki gibi).
+DINLE_SERVIS="/etc/systemd/system/tahta-ayar-dinle.service"
+# Zil geldi işareti /run'da durur: açılışta silinir, açılış çalışması zil sanılmaz.
+ZIL_ISARET="/run/tahta-ayar/zil"
+ZIL_SAYAC="/run/tahta-ayar/zil-sayac"
+ZIL_GUNLUK_SINIR=300
+ZIL_KOK_VARSAYILAN="https://ppng.io/"
+# "Açılışta" seçilen sistem güncellemesi zil ile gelince burada bekler, bir sonraki açılışta yapılır.
+SISTEM_BEKLEYEN="$DURUM_DIZIN/uzak-sistem-bekleyen"
 FIRESTORE_ADRES="${TAHTA_TEST_FIRESTORE:-https://firestore.googleapis.com/v1/projects/digitalpano-84947/databases/(default)/documents}"
 FIRESTORE_ANAHTAR='AIzaSyB9mFJzlFR-Bm87jn9WbzHlVu-_kzdN1c4'
 # Açılış servisi yalnız tek başına modda ve uzak.json varken durur. Kilit kurulunca kapanır, kaldırılınca geri gelir.
 # Servis açılışı bekletmez (Type=exec): uzun bir sistem güncellemesi giriş ekranını geciktirmez.
 cek_servis_esitle() {
   if [ -f "$KOK$UZAK_AYAR" ] && ! yonetilen_mi; then
-    if [ ! -f "$KOK$CEK_SERVIS" ]; then
-      mkdir -p "$(dirname "$KOK$CEK_SERVIS")"
-      cat > "$KOK$CEK_SERVIS" <<EOF
-[Unit]
-Description=Tahta Ayar: panelden gelen okul ayarlarini uygula (acilista bir kez)
+    mkdir -p "$(dirname "$KOK$CEK_SERVIS")"
+    local yeni_cek yeni_dinle degisti=0
+    yeni_cek="[Unit]
+Description=Tahta Ayar: panelden gelen okul ayarlarini uygula (acilista ve zil gelince)
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=$UZAK_AYAR
@@ -1741,17 +1755,45 @@ Nice=10
 TimeoutStopSec=120
 
 [Install]
-WantedBy=multi-user.target
-EOF
-      if [ -z "$KOK" ]; then systemctl daemon-reload; systemctl enable tahta-ayar-cek.service >/dev/null 2>&1; fi
-      echo "[OK] Uzaktan yönetim açık: tahta her açılışta panelin okul paketine bakar."
+WantedBy=multi-user.target"
+    yeni_dinle="[Unit]
+Description=Tahta Ayar: panel zilini dinle (hafif, yedek hat)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=$UZAK_AYAR
+ConditionPathExists=!$KILIT_DIZIN
+
+[Service]
+Type=simple
+ExecStart=/bin/bash $KURULU_YOL --dinle
+Restart=always
+RestartSec=30
+Nice=10
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target"
+    local ilk=0
+    [ -f "$KOK$CEK_SERVIS" ] || ilk=1
+    if [ "$(cat "$KOK$CEK_SERVIS" 2>/dev/null)" != "$yeni_cek" ]; then printf '%s\n' "$yeni_cek" > "$KOK$CEK_SERVIS"; degisti=1; fi
+    if [ "$(cat "$KOK$DINLE_SERVIS" 2>/dev/null)" != "$yeni_dinle" ]; then printf '%s\n' "$yeni_dinle" > "$KOK$DINLE_SERVIS"; degisti=1; fi
+    if [ -z "$KOK" ]; then
+      [ "$degisti" -eq 1 ] && systemctl daemon-reload
+      systemctl enable tahta-ayar-cek.service >/dev/null 2>&1
+      systemctl enable --now tahta-ayar-dinle.service >/dev/null 2>&1
     fi
-  elif [ -f "$KOK$CEK_SERVIS" ]; then
-    if [ -z "$KOK" ]; then systemctl disable tahta-ayar-cek.service >/dev/null 2>&1; fi
-    rm -f "$KOK$CEK_SERVIS"
+    [ "$ilk" -eq 1 ] && echo "[OK] Uzaktan yönetim açık: panelden gönderilen paket hemen (kapalıysa açılışta) uygulanır."
+    [ "$ilk" -eq 0 ] && [ "$degisti" -eq 1 ] && echo "[OK] Uzaktan yönetim servisleri güncellendi."
+  elif [ -f "$KOK$CEK_SERVIS" ] || [ -f "$KOK$DINLE_SERVIS" ]; then
+    if [ -z "$KOK" ]; then
+      systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
+      systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
+    fi
+    rm -f "$KOK$CEK_SERVIS" "$KOK$DINLE_SERVIS"
     [ -z "$KOK" ] && systemctl daemon-reload
     echo "[OK] Uzaktan paket çekme kapatıldı (kilit kurulu: ayarlar kilit panelinden gelir)."
   fi
+  return 0
 }
 
 # ---------- Durum (salt okunur, JSON) ----------
@@ -1829,9 +1871,31 @@ if [ "$MOD" = "cek" ]; then
   if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: okul paketi kilit panelinden gelir, çekilmedi."; exit 0; fi
   [ -f "$KOK$UZAK_AYAR" ] || { echo "[BİLGİ] Uzaktan yönetim kurulu değil ($UZAK_AYAR yok)."; exit 0; }
   [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --cek root ister."; exit 1; }
+  # 2.7.0: servisler bu sürüme göre düzeltilir (2.6.0'dan gelen tahtada dinleyici ilk açılışta kurulur).
+  cek_servis_esitle >/dev/null
+  # Zil (2.7.0): dinleyici /run'a işaret koyup bu servisi başlatır. İşaret varsa bu çalışma "zil" çalışmasıdır:
+  # paket birkaç kez değil iki kez denenir, "açılışta" seçilen sistem güncellemesi bir sonraki açılışa kalır.
+  # Çalışırken yeni zil gelirse iş bitince bir kez daha bakılır. Günde en çok $ZIL_GUNLUK_SINIR zil çalışması.
+  CEK_KOD=0; CEK_TUR=0
+  while :; do
+    CEK_ZIL=0
+    if [ -f "$KOK$ZIL_ISARET" ]; then
+      rm -f "$KOK$ZIL_ISARET"
+      bugun="$(date +%Y%m%d)"; sayac="$(cat "$KOK$ZIL_SAYAC" 2>/dev/null)"
+      [ "${sayac%% *}" = "$bugun" ] && adet="${sayac#* }" || adet=0
+      case "$adet" in ''|*[!0-9]*) adet=0 ;; esac
+      if [ "$adet" -ge "$ZIL_GUNLUK_SINIR" ]; then echo "[UYARI] Bugünkü zil sınırı doldu, açılışta bakılır."; break; fi
+      printf '%s %s
+' "$bugun" "$((adet+1))" > "$KOK$ZIL_SAYAC"
+      CEK_ZIL=1
+    elif [ "$CEK_TUR" -gt 0 ]; then
+      break
+    fi
+    CEK_TUR=$((CEK_TUR+1))
+    ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -1880,14 +1944,16 @@ def belge_oku(kimlik, deneme_sayisi):
             time.sleep(int(e["C_BEKLE"]))
     return None, hata
 
-okul_belge, hata = belge_oku(okul, 8)
+ZIL = e.get("C_ZIL") == "1"
+okul_belge, hata = belge_oku(okul, 2 if ZIL else 8)
 if hata:
     gunluk("[UYARI] Paket okunamadı (%s). Bir sonraki açılışta yeniden denenir." % hata)
     sys.exit(0)
-tahta_belge, tahta_hata = belge_oku(okul + "--" + tahta, 3)
+tahta_belge, tahta_hata = belge_oku(okul + "--" + tahta, 2 if ZIL else 3)
 if tahta_hata:
     gunluk("[UYARI] Tahta paketi okunamadı (%s). Bir sonraki açılışta yeniden denenir." % tahta_hata)
-if okul_belge is None and tahta_belge is None:
+BEKLEYEN = e["C_SISTEM_BEKLEYEN"]
+if okul_belge is None and tahta_belge is None and (ZIL or not os.path.exists(BEKLEYEN)):
     gunluk("[BİLGİ] Bu okul için panelde paket yok.")
     sys.exit(0)
 
@@ -2047,13 +2113,35 @@ def uygula(g, alan, on):
         topla("ayarlar", betik_cagir("--uygula", "--adimlar=" + ",".join(adimlar)))
 
     # 4) Sistem güncellemesi (yalnız paket isterse; saat sınırı yok)
+    # 2.7.0: panel "açılışta" seçtiyse zil çalışmasında yapılmaz, bir sonraki açılışa bırakılır (ders bölünmez).
     if g.get("sistem") is True:
-        j = betik_cagir("--sistem-guncelle", zaman=4 * 3600)
-        topla("sistem güncellemesi", j)
-        if j:
-            if isinstance(j.get("paket_sayisi"), int):
-                paket_sayisi = (paket_sayisi or 0) + j["paket_sayisi"]
-            yeniden = yeniden or bool(j.get("yeniden_baslat"))
+        if ZIL and g.get("sistemZaman") == "acilista":
+            yaz(BEKLEYEN, "%s %d\n" % (g.get("t"), g["surum"]))
+            yapilan.append(on + "sistem güncellemesi açılışta yapılacak")
+            gunluk("[BİLGİ] Sistem güncellemesi bir sonraki açılışa bırakıldı.")
+        else:
+            sistem_guncelle()
+
+def sistem_guncelle():
+    global paket_sayisi, yeniden
+    j = betik_cagir("--sistem-guncelle", zaman=4 * 3600)
+    if not j:
+        hatalar.append("sistem güncellemesi: betik yanıt vermedi")
+    elif j.get("sonuc") == "hata":
+        hatalar.append("sistem güncellemesi: " + "; ".join(j.get("hatalar") or ["hata"])[:200])
+    elif j.get("sonuc") == "uyari":
+        uyarilar.append("sistem güncellemesi: " + "; ".join(j.get("uyarilar") or ["uyarı"])[:200])
+        yapilan.append("sistem güncellemesi")
+    else:
+        yapilan.append("sistem güncellemesi")
+    if j:
+        if isinstance(j.get("paket_sayisi"), int):
+            paket_sayisi = (paket_sayisi or 0) + j["paket_sayisi"]
+        yeniden = yeniden or bool(j.get("yeniden_baslat"))
+    try:
+        os.remove(BEKLEYEN)
+    except OSError:
+        pass
 
 bas = time.time()
 okul_surum = onceki_oku(e["C_SURUM_DOSYA"])
@@ -2081,6 +2169,12 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     gunluk("== %s %d uygulanıyor (okul %s, tahta %s) ==" % (ad, g["surum"], okul, tahta))
     is_yapildi = True
     uygula(g, alan, on)
+
+# Zil çalışmasında bırakılan sistem güncellemesi: açılışta yapılır (bu açılışta bir paket zaten yaptıysa dosya silinmiştir).
+if not ZIL and os.path.exists(BEKLEYEN):
+    gunluk("== Bekleyen sistem güncellemesi yapılıyor ==")
+    is_yapildi = True
+    sistem_guncelle()
 
 if not is_yapildi:
     sys.exit(1 if bozuk else 0)
@@ -2123,7 +2217,68 @@ for deneme in range(4):
         time.sleep(int(e["C_BEKLE"]))
 sys.exit(1 if sonuc == "hata" or bozuk else 0)
 PY
-  exit $?
+    CEK_KOD=$?
+    # Betik bu çalışmada yenilendiyse servisleri yeni sürüm düzeltir ve dinleyici yeni kodla yeniden başlar.
+    SONRAKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
+    if [ -n "$SONRAKI_BETIK" ] && [ "$SONRAKI_BETIK" != "$ONCEKI_BETIK" ] \
+       && [ "$(printf '%s\n%s\n' 2.7.0 "$SONRAKI_BETIK" | sort -V | head -1)" = "2.7.0" ]; then
+      bash "$KOK$KURULU_YOL" --servis-esitle >/dev/null 2>&1
+      [ -z "$KOK" ] && systemctl try-restart tahta-ayar-dinle.service >/dev/null 2>&1
+    fi
+    # Art arda ziller arasında en az 20 sn (Firestore okuması sınırlı kalsın)
+    [ -f "$KOK$ZIL_ISARET" ] && sleep "${TAHTA_TEST_ZIL_ARA:-20}"
+  done
+  exit $CEK_KOD
+fi
+
+# ---------- Zil dinleyici (2.7.0) ----------
+# tahta-ayar-dinle.service çalıştırır. Yedek hatta (Piping Server) bu tahtanın kutusunu bekler:
+# <zil kökü>tahta-ayar/<okul>--<tahta>. Panel paketi Firestore'a yazınca bu kutuya "cek" gönderir.
+# Zil gelince /run işareti konur ve tahta-ayar-cek.service başlatılır. Zil yalnız tetikler: içerik
+# yine imzalı Firestore paketinden okunur, sahte zil en çok fazladan bir okuma yaptırır.
+# Bekleyen tek bir HTTPS isteğidir; işlemci ve kota yükü yoktur. Ağ yoksa artan aralıkla yeniden dener.
+if [ "$MOD" = "dinle" ]; then
+  if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: zil dinlenmez."; exit 0; fi
+  [ -f "$KOK$UZAK_AYAR" ] || { echo "[BİLGİ] Uzaktan yönetim kurulu değil."; exit 0; }
+  ZIL_ADRES="$(Z_VARSAYILAN="${TAHTA_TEST_ZIL:-$ZIL_KOK_VARSAYILAN}" python3 - "$KOK$UZAK_AYAR" <<'PY'
+import json, os, re, sys
+try:
+    u = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(1)
+okul, tahta = u.get("okul"), u.get("tahta")
+if not (isinstance(okul, str) and re.fullmatch(r"[a-z0-9-]{1,40}", okul) and isinstance(tahta, str) and re.fullmatch(r"[a-z0-9-]{3,60}", tahta)):
+    sys.exit(1)
+kok = u.get("zil") if isinstance(u.get("zil"), str) and re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/", u.get("zil") or "") else os.environ["Z_VARSAYILAN"]
+print(kok + "tahta-ayar/" + okul + "--" + tahta)
+PY
+)" || { echo "[HATA] uzak.json bozuk."; exit 1; }
+  echo "[BİLGİ] Zil dinleniyor: $ZIL_ADRES"
+  bekle=5; tur=0
+  while :; do
+    if yonetilen_mi || [ ! -f "$KOK$UZAK_AYAR" ]; then exit 0; fi
+    cevap="$(curl -sS -f --max-time "${TAHTA_TEST_ZIL_SURE:-50}" "$ZIL_ADRES" 2>/dev/null)"; k=$?
+    if [ $k -eq 0 ]; then
+      bekle=5
+      case "$cevap" in
+        cek*)
+          mkdir -p "$(dirname "$KOK$ZIL_ISARET")"; : > "$KOK$ZIL_ISARET"
+          if [ -n "$KOK" ]; then bash "$0" --cek
+          else systemctl start --no-block tahta-ayar-cek.service >/dev/null 2>&1; fi
+          echo "[BİLGİ] Zil geldi, paket okunuyor." ;;
+      esac
+      sleep 1
+    elif [ $k -ne 28 ]; then
+      sleep "$bekle"; bekle=$((bekle * 2)); [ $bekle -gt 120 ] && bekle=120
+    fi
+    if [ -n "${TAHTA_TEST_DINLE_TUR:-}" ]; then tur=$((tur + 1)); [ $tur -ge "$TAHTA_TEST_DINLE_TUR" ] && exit 0; fi
+  done
+fi
+
+# Servisleri bu sürüme göre düzelt (2.7.0; --cek betiği yenileyince çağırır)
+if [ "$MOD" = "servis-esitle" ]; then
+  cek_servis_esitle
+  exit 0
 fi
 
 # ---------- Çıktı yakalama ----------

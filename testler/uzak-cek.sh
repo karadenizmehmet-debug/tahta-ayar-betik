@@ -27,6 +27,14 @@ K = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
+        # Sahte yedek hat (2.7.0): /tahta-ayar/<okul>--<tahta>. zil dosyası varsa bir kez döner, yoksa yanıt gecikir (curl zaman aşımı).
+        if "/tahta-ayar/" in self.path:
+            z = os.path.join(K, "zil")
+            if os.path.exists(z):
+                b = open(z, "rb").read(); os.remove(z)
+                open(os.path.join(K, "zil-yol"), "w").write(self.path)
+                self.send_response(200); self.end_headers(); self.wfile.write(b); return
+            import time; time.sleep(3); return
         kimlik = self.path.split("/betikPaket/")[-1].split("?")[0]
         y = os.path.join(K, "tahta-paket.json" if "--" in kimlik else "paket.json")
         if "/betikPaket/" not in self.path or not os.path.exists(y):
@@ -40,11 +48,11 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(403); self.end_headers(); return
         open(os.path.join(K, "durum-" + ad + ".json"), "wb").write(b)
         self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), H).serve_forever()
 PY
 PORT=$((20000 + RANDOM % 20000))
 python3 "$KOK/fs/sunucu.py" "$KOK/fs" "$PORT" & SUNUCU=$!
-export TAHTA_TEST_FIRESTORE="http://127.0.0.1:$PORT"
+export TAHTA_TEST_FIRESTORE="http://127.0.0.1:$PORT" TAHTA_TEST_ZIL="http://127.0.0.1:$PORT/" TAHTA_TEST_ZIL_SURE=1 TAHTA_TEST_ZIL_ARA=0
 sleep 0.5
 
 # Panel anahtarı ve paket üretici (panelin imzala + betikPaketYap fonksiyonları)
@@ -84,6 +92,7 @@ bash "$KURULU" --esitle >/dev/null
 mkdir -p "$KOK/etc/tahta-ayar"; printf '{"okul":"nimetullah","anahtar":"%s","tahta":"tahta-6a-abc123"}' "$ACIK" > "$KOK/etc/tahta-ayar/uzak.json"
 bash "$KURULU" --esitle >/dev/null
 dogrula "servis yazıldı (Type=exec, açılışı bekletmez)" 'grep -q "^Type=exec" "$KOK/etc/systemd/system/tahta-ayar-cek.service"'
+dogrula "zil dinleyici servisi yazıldı (2.7.0, Restart=always)" 'grep -q "^ExecStart=/bin/bash /usr/local/bin/tahta-ayar --dinle$" "$KOK/etc/systemd/system/tahta-ayar-dinle.service" && grep -q "^Restart=always" "$KOK/etc/systemd/system/tahta-ayar-dinle.service"'
 dogrula "durumda uzak okul" '[ "$(bash "$KURULU" --durum | python3 -c "import json,sys; print(json.load(sys.stdin)[\"uzak\"][\"okul\"])")" = nimetullah ]'
 
 echo "== 2) Paket yok: hiçbir şey yazılmaz =="
@@ -167,12 +176,42 @@ rm -f "$KOK/fs/eski-kural" "$KOK/fs/tahta-paket.json"
 echo "== 6) Kilit kurulunca servis kalkar, --cek çalışmaz =="
 mkdir -p "$KOK/opt/tahta-kilit"
 bash "$KURULU" --esitle >/dev/null
-dogrula "servis silindi" '[ ! -f "$KOK/etc/systemd/system/tahta-ayar-cek.service" ]'
+dogrula "servis silindi" '[ ! -f "$KOK/etc/systemd/system/tahta-ayar-cek.service" ] && [ ! -f "$KOK/etc/systemd/system/tahta-ayar-dinle.service" ]'
+: > "$KOK/fs/okuma"; echo cek > "$KOK/fs/zil"
+TAHTA_TEST_DINLE_TUR=3 bash "$KURULU" --dinle >/dev/null
+dogrula "kilit varken zil dinlenmez" '[ -f "$KOK/fs/zil" ] && [ ! -s "$KOK/fs/okuma" ]'
+rm -f "$KOK/fs/zil"
 : > "$KOK/fs/okuma"
 bash "$KURULU" --cek >/dev/null
 dogrula "kilit varken Firestore okunmadı" '[ ! -s "$KOK/fs/okuma" ]'
 rmdir "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
-dogrula "kilit kalkınca servis geri geldi" '[ -f "$KOK/etc/systemd/system/tahta-ayar-cek.service" ]'
+dogrula "kilit kalkınca servis geri geldi" '[ -f "$KOK/etc/systemd/system/tahta-ayar-cek.service" ] && [ -f "$KOK/etc/systemd/system/tahta-ayar-dinle.service" ]'
+
+echo "== 7) Zil (2.7.0): panel gönderince hemen uygulanır; 'açılışta' sistem güncellemesi ertelenir =="
+D="$KOK/fs/durum-nimetullah--tahta-6a-abc123.json"; rm -f "$D"
+BEK="$KOK/var/lib/tahta-kurulum/uzak-sistem-bekleyen"
+: > "$KOK/fs/okuma"
+TAHTA_TEST_DINLE_TUR=2 bash "$KURULU" --dinle >/dev/null
+dogrula "zil yokken Firestore okunmaz" '[ ! -s "$KOK/fs/okuma" ] && [ ! -f "$D" ]'
+paket '{"okul":"nimetullah","surum":8,"adimlar":["chrome"],"sistem":true,"sistemZaman":"acilista"}'
+echo cek > "$KOK/fs/zil"
+TAHTA_TEST_DINLE_TUR=1 bash "$KURULU" --dinle >/dev/null
+dogrula "zil doğru kutudan alındı" 'grep -q "^/tahta-ayar/nimetullah--tahta-6a-abc123$" "$KOK/fs/zil-yol"'
+dogrula "paket 8 hemen uygulandı" '[ -f "$D" ] && [ "$(oz "$D" paket)" = 8 ] && oz "$D" ozet | grep -q "ayarlar"'
+dogrula "sistem güncellemesi açılışa bırakıldı" 'oz "$D" ozet | grep -q "sistem güncellemesi açılışta yapılacak" && [ "$(oz "$D" paketSayisi)" = -1 ] && [ -f "$BEK" ]'
+dogrula "zil işareti tüketildi, sayaç 1" '[ ! -f "$KOK/run/tahta-ayar/zil" ] && grep -q " 1$" "$KOK/run/tahta-ayar/zil-sayac"'
+rm -f "$D"; bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "açılışta bekleyen sistem güncellemesi yapıldı" '[ "$RC" -eq 0 ] && [ "$(oz "$D" paketSayisi)" = 1 ] && [ ! -f "$BEK" ] && [ "$(oz "$D" paket)" = 8 ]'
+rm -f "$D"; bash "$KURULU" --cek >/dev/null
+dogrula "bir sonraki açılışta tekrar yapılmaz" '[ ! -f "$D" ]'
+paket '{"okul":"nimetullah","surum":9,"adimlar":[],"sistem":true,"sistemZaman":"hemen"}'
+echo cek > "$KOK/fs/zil"; TAHTA_TEST_DINLE_TUR=1 bash "$KURULU" --dinle >/dev/null
+dogrula "'hemen' seçilince zil çalışmasında sistem güncellemesi yapılır" '[ "$(oz "$D" paket)" = 9 ] && [ "$(oz "$D" paketSayisi)" = 1 ] && [ ! -f "$BEK" ]'
+rm -f "$D"; : > "$KOK/fs/okuma"
+printf '%s 300\n' "$(date +%Y%m%d)" > "$KOK/run/tahta-ayar/zil-sayac"; : > "$KOK/run/tahta-ayar/zil"
+bash "$KURULU" --cek >/dev/null
+dogrula "günlük zil sınırı dolunca Firestore okunmaz" '[ ! -s "$KOK/fs/okuma" ]'
+rm -f "$KOK/run/tahta-ayar/zil-sayac"
 
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
