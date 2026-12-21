@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.7.1"
+SURUM="2.7.2"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1927,7 +1927,7 @@ def yaz(y, metin, mod=0o644):
 
 ayar = oku_json(e["C_AYAR"], {}) or {}
 okul, anahtar, tahta = ayar.get("okul"), ayar.get("anahtar"), ayar.get("tahta")
-if not (isinstance(okul, str) and re.fullmatch(r"[a-z0-9-]{1,40}", okul) and isinstance(anahtar, str) and isinstance(tahta, str) and re.fullmatch(r"[a-z0-9-]{3,60}", tahta)):
+if not (isinstance(okul, str) and re.fullmatch(r"[a-z0-9-]{1,45}", okul) and isinstance(anahtar, str) and isinstance(tahta, str) and re.fullmatch(r"[a-z0-9-]{3,60}", tahta)):
     gunluk("[HATA] uzak.json bozuk (okul, anahtar, tahta).")
     sys.exit(1)
 
@@ -2354,7 +2354,7 @@ try:
 except (OSError, ValueError):
     sys.exit(1)
 okul, tahta = u.get("okul"), u.get("tahta")
-if not (isinstance(okul, str) and re.fullmatch(r"[a-z0-9-]{1,40}", okul) and isinstance(tahta, str) and re.fullmatch(r"[a-z0-9-]{3,60}", tahta)):
+if not (isinstance(okul, str) and re.fullmatch(r"[a-z0-9-]{1,45}", okul) and isinstance(tahta, str) and re.fullmatch(r"[a-z0-9-]{3,60}", tahta)):
     sys.exit(1)
 kok = u.get("zil") if isinstance(u.get("zil"), str) and re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/", u.get("zil") or "") else os.environ["Z_VARSAYILAN"]
 print(kok + "tahta-ayar/" + okul + "--" + tahta)
@@ -3376,7 +3376,7 @@ EOF
     echo "[OK] Araç kuruldu: $KURULU_YOL ($(bash "$KURULU_YOL" --saglik 2>/dev/null | tail -1)), $OTO_DURUM."
     # 2.5.0: panelden indirilen betikte okul bilgisi varsa uzaktan yönetim kurulur (tahta kimliği bir kez üretilir)
     if [ -n "$UZAK_OKUL" ] && [ -n "$UZAK_ANAHTAR" ]; then
-      U_OKUL="$UZAK_OKUL" U_ANAHTAR="$UZAK_ANAHTAR" U_KOK="$KOK" python3 - "$KOK$UZAK_AYAR" <<'PY2'
+      U_OKUL="$UZAK_OKUL" U_ANAHTAR="$UZAK_ANAHTAR" U_KOK="$KOK" U_SURUM="$KOK$UZAK_SURUM" U_TAHTA_SURUM="$KOK$UZAK_TAHTA_SURUM" U_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" python3 - "$KOK$UZAK_AYAR" <<'PY2'
 import json, os, re, secrets, socket, sys
 yol, e = sys.argv[1], os.environ
 try:
@@ -3418,10 +3418,28 @@ with open(yol + ".yeni", "w", encoding="utf-8") as f:
     json.dump({"okul": e["U_OKUL"], "anahtar": e["U_ANAHTAR"], "tahta": tahta}, f)
 os.chmod(yol + ".yeni", 0o644)
 os.replace(yol + ".yeni", yol)
+# 2.7.2: okul değiştiyse önceki okulun paket sürümleri geçersizdir (yoksa yeni okulun paketi "zaten uygulandı" sayılır).
+if eski.get("okul") and eski.get("okul") != e["U_OKUL"]:
+    for y in (e.get("U_SURUM", ""), e.get("U_TAHTA_SURUM", ""), e.get("U_BEKLEYEN", "")):
+        try:
+            os.remove(y)
+        except OSError:
+            pass
 print("[OK] Uzaktan yönetim: okul " + e["U_OKUL"] + ", tahta " + tahta)
 PY2
+      UZAK_KURULDU=1
     fi
     cek_servis_esitle
+    # 2.7.2: kurulum biter bitmez okulun paketi alınır; tahta yeniden başlatılmadan panelin listesinde görünür.
+    # Zil işaretiyle başlar: "açılışta" seçilmiş sistem güncellemesi şimdi değil, bir sonraki açılışta yapılır.
+    # Dinleyici yeniden başlar: okul değiştiyse yeni adresi dinlesin.
+    if [ "${UZAK_KURULDU:-0}" = "1" ] && ! yonetilen_mi; then
+      mkdir -p "$(dirname "$KOK$ZIL_ISARET")"; : > "$KOK$ZIL_ISARET"
+      if [ -z "$KOK" ]; then
+        systemctl restart tahta-ayar-dinle.service >/dev/null 2>&1
+        systemctl start --no-block tahta-ayar-cek.service >/dev/null 2>&1
+      fi
+    fi
   else
     rm -f "$KURULU_YOL.yeni"
     echo "[HATA] Kurulacak kopya sağlık denetiminden geçemedi, araç kurulmadı."

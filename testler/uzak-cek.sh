@@ -234,6 +234,23 @@ dogrula "donanım yoksa eski yol (ad + rastgele)" '[[ "$R1" =~ -[0-9a-f]{6}$ ]] 
 printf '{"okul":"nimetullah","anahtar":"%s","tahta":"eski-kimlik-123456"}' "$ACIK" > "$KOK/u7.json"
 dogrula "aynı okulda var olan kimlik korunur" '[ "$(kimlik "$H" nimetullah "$KOK/u7.json")" = eski-kimlik-123456 ]'
 
+echo "== 9) Okul değişimi ve 45 karakterlik okul kimliği (2.7.2) =="
+UZUN=pano-karahuyuk-ali-akkanat-ortaokulu-ilkokulu
+echo 7 > "$KOK/s1"; echo 3 > "$KOK/s2"
+export U_SURUM="$KOK/s1" U_TAHTA_SURUM="$KOK/s2" U_BEKLEYEN="$KOK/s3"
+kimlik "$H" nimetullah "$KOK/u7.json" >/dev/null
+dogrula "aynı okulda paket sürümleri korunur" '[ -f "$KOK/s1" ] && [ -f "$KOK/s2" ]'
+kimlik "$H" "$UZUN" "$KOK/u7.json" >/dev/null
+dogrula "okul değişince eski paket sürümleri silinir" '[ ! -f "$KOK/s1" ] && [ ! -f "$KOK/s2" ]'
+unset U_SURUM U_TAHTA_SURUM U_BEKLEYEN
+printf '{"okul":"%s","anahtar":"%s","tahta":"t-0123456789"}' "$UZUN" "$ACIK" > "$KOK/etc/tahta-ayar/uzak.json"
+rm -f "$KOK/var/lib/tahta-kurulum/uzak-surum" "$KOK/var/lib/tahta-kurulum/uzak-tahta-surum" "$KOK/fs/tahta-paket.json"
+paket "{\"okul\":\"$UZUN\",\"surum\":1,\"adimlar\":[\"saat\"]}"
+mkdir -p "$KOK/run/tahta-ayar"; : > "$KOK/run/tahta-ayar/zil"; bash "$KURULU" --cek >/dev/null
+dogrula "uzun okul kimliğiyle paket uygulanır, sonuç yazılır" '[ "$(oz "$KOK/fs/durum-$UZUN--t-0123456789.json" paket)" = 1 ]'
+echo cek > "$KOK/fs/zil"; TAHTA_TEST_DINLE_TUR=1 bash "$KURULU" --dinle >/dev/null
+dogrula "dinleyici uzun kimlikle doğru adresi bekler" 'grep -q "/tahta-ayar/$UZUN--t-0123456789" "$KOK/fs/zil-yol"'
+
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
 [ "$KALDI" -eq 0 ]
