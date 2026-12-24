@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.1"
+SURUM="2.8.2"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2361,7 +2361,7 @@ if [ "$MOD" = "cek" ]; then
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
   C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_KOK="$KOK" python3 - <<'PY'
-import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
+import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
 def gunluk(s):
@@ -2513,6 +2513,7 @@ window { background: transparent; }
 .kart { background: #1e3a5f; border-radius: 18px; padding: 34px 48px; }
 .baslik { color: #ffffff; font-size: 30px; font-weight: 600; }
 .alt { color: #c8d6e8; font-size: 20px; }
+spinner { color: #ffffff; }
 .kart.bitti { background: #1f7a4d; }
 .kart.hata { background: #9b2c2c; }
 """
@@ -2553,7 +2554,7 @@ def bak():
 GLib.timeout_add(1000, bak)
 Gtk.main()
 '''
-bildirim_acik = [False]
+bildirim_acik, bildirim_suruyor, bildirim_surec = [False], [False], [None]
 def oturum_bul():
     # Açık grafik oturum: DISPLAY'i olan, uid >= 1000 bir süreç; XAUTHORITY'si ya da ev dizinindeki .Xauthority
     import pwd
@@ -2575,6 +2576,31 @@ def oturum_bul():
             xa = ort.get("XAUTHORITY") or os.path.join(kul.pw_dir, ".Xauthority")
             return kul.pw_name, ort["DISPLAY"], xa
     return None
+# 2.8.2: tahta açılırken iş, oturum açılmadan başlar. İş sürdükçe oturum beklenir, açılınca uyarı gösterilir.
+def bildirim_ac(ara=2):
+    while bildirim_suruyor[0]:
+        try:
+            o = oturum_bul()
+            if o:
+                pencere = BILDIRIM_DIZIN + "/bildirim.py"
+                yaz(pencere, BILDIRIM_PENCERE)
+                p = subprocess.Popen(["runuser", "-u", o[0], "--", "env", "DISPLAY=" + o[1], "XAUTHORITY=" + o[2], "python3", pencere, BILDIRIM_DURUM],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                time.sleep(ara)
+                bildirim_surec[0] = p
+                if p.poll() is None:   # oturum henüz hazır değilse pencere hemen kapanır, yeniden denenir
+                    return
+        except Exception:
+            pass
+        time.sleep(ara)
+# Servis bitince systemd pencereyi de kapatır: "Güncelleme bitti" yazısı görünüp kalkana kadar beklenir.
+def bildirim_bekle():
+    p = bildirim_surec[0]
+    if p and p.poll() is None:
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
 def bildirim(durum, yazi=""):
     if e.get("C_KOK"):
         # Testte yalnız durum dosyası yazılır
@@ -2584,15 +2610,10 @@ def bildirim(durum, yazi=""):
     try:
         os.makedirs(BILDIRIM_DIZIN, exist_ok=True)
         yaz(BILDIRIM_DURUM, json.dumps({"durum": durum, "yazi": yazi}, ensure_ascii=False))
+        bildirim_suruyor[0] = durum == "suruyor"
         if durum == "suruyor" and not bildirim_acik[0]:
-            o = oturum_bul()
-            if not o:
-                return
-            pencere = BILDIRIM_DIZIN + "/bildirim.py"
-            yaz(pencere, BILDIRIM_PENCERE)
-            subprocess.Popen(["runuser", "-u", o[0], "--", "env", "DISPLAY=" + o[1], "XAUTHORITY=" + o[2], "python3", pencere, BILDIRIM_DURUM],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             bildirim_acik[0] = True
+            threading.Thread(target=bildirim_ac, daemon=True).start()
     except Exception:
         pass
 
@@ -2806,6 +2827,7 @@ for deneme in range(4):
         gunluk("[UYARI] Sonuç panele yazılamadı: " + hata)
     else:
         time.sleep(int(e["C_BEKLE"]))
+bildirim_bekle()
 sys.exit(1 if sonuc == "hata" or bozuk else 0)
 PY
     CEK_KOD=$?
