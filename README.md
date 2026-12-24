@@ -9,6 +9,12 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 3. Yetki gereken ilk işlemde `etapadmin` parolası sorulur. Parola hiçbir dosyaya yazılmaz, pencere kapanınca unutulur.
 4. "Aracı tahtaya kur" seçiliyken **Kur**'a bas. Araç `/usr/local/bin/tahta-ayar` olarak kurulur, menüde yalnızca `etapadmin` hesabında görünür.
 
+## Yeni pencere ve paneldeki tahta adı (2.8.0)
+
+Pencere Kilit-Pano Kurulum ile aynı görünümde: solda menü (Kurulum, Listeler, Durum, Güncelleme, Sıfırla), işlem başlayınca adım listeli tam pencere ilerleme ekranı. İlerleme `--adim-isaret` ile betiğin yazdığı `@@ADIM` satırlarından izlenir. İşlevler ve betik parametreleri aynı.
+
+Pencerede tahtanın **paneldeki adı** görünür. Kilitli tahtada `/etc/tahta-kilit/ayar.json`, kilitsizde `/var/lib/tahta-kurulum/panel-ad.json` okunur. Kilitsiz tahtaya adı panel (v2.30) ayrı imzalı belgeyle gönderir: `betikPaket/<okul>--<tahta>--ad`, gövde türü `betik-ad`. `--cek` imzayı, okulu, tahtayı ve zamanı denetler. Bilgisayar adı (hostname) ayrı bir ayardır, panel onu değiştirmez.
+
 ## Pardus / ETAP güncellemesi (2.3.0, panelden 2.4.0)
 
 "Pardus/ETAP güncellemelerini kur" adımı (`guncelle`) Pardus'un önerdiği gibi `apt full-upgrade` yapar: yeni paket isteyen güncellemeler (çekirdek, ETAP bileşenleri) de kurulur. Önce `apt-get -s full-upgrade` ile denenir. `lightdm`, `eta-*`, `pardus-*`, `xorg`, `python3`, `nodejs` gibi önemli bir paket kaldırılacaksa tam güncelleme yapılmaz, yalnız `upgrade` kurulur. Ayar dosyaları korunur (`--force-confold`). Yarım kalmış kurulum önce `dpkg --configure -a` ile bitirilir; Pardus Güncelleyici çalışıyorsa 5 dk beklenir. Flatpak uygulaması varsa onlar da güncellenir. Yeniden başlatma gerekirse yazılır.

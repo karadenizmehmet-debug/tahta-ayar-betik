@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.7.2"
+SURUM="2.8.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -123,32 +123,38 @@ Rehberlik'
 # Parametresiz çalıştırılınca ve ekran varsa GTK arayüzü açılır.
 # Arayüz normal kullanıcıyla çalışır, işlemleri bu betiği parametreyle çağırarak yapar.
 GUI_KOD="$(cat <<'PY'
-import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time, weakref
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, GLib
+from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango
 
 (BETIK, SURUM, BETIK_IMLER, BETIK_BRANS, KLASOR_ADI, BETIK_ANASAYFA,
  ETAP_ADMIN, ADRESLER, KURULU_YOL, AYAR_DIZIN) = sys.argv[1:11]
 ADRESLER = ADRESLER.split()
 DURUM_DIZIN = "/var/lib/tahta-kurulum"
+# Panelin bu tahtaya verdiği ad (2.8.0, kilitsiz tahtada --cek yazar)
+PANEL_AD_DOSYA = os.path.join(DURUM_DIZIN, "panel-ad.json")
 # Betiğe yazılamazsa (salt okunur yer) listeler buraya yedeklenir
 AYAR_DOSYA = os.path.expanduser("~/.config/tahta-ayar/listeler.json")
 SECIM_DOSYA = os.path.expanduser("~/.config/tahta-ayar/secimler.json")
 
-# (anahtar, etiket, varsayılan olarak seçili mi)
+# (anahtar, etiket, açıklama, varsayılan olarak seçili mi)
 ADIMLAR = [
-    ("guncelle", "Pardus/ETAP güncellemelerini kur (birkaç dakika sürebilir)", True),
-    ("chrome", "Chrome ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
-    ("firefox", "Firefox ayarları (reklam engelleyici, ana sayfa, yer imleri)", True),
-    ("varsayilan", "Varsayılan tarayıcı Chrome olsun", True),
-    ("giris", "ogretmen hesabına otomatik giriş (kilit kurulu değilse)", True),
-    ("klasor", "Masaüstüne Öğretmen Dosyaları klasörü", True),
-    ("temizlik", "Disk temizliği (çöp kutusu, önbellek, eski kayıtlar)", True),
-    ("saat", "Saati eşitle", True),
-    ("kayit", "İşlemleri kayıt dosyasına yaz (/var/log/tahta-kurulum.log)", True),
-    ("oto", "Aracı tahtaya kur (etapadmin menüsünde görünür)", True),
+    ("guncelle", "Pardus/ETAP güncellemeleri", "Birkaç dakika sürebilir", True),
+    ("chrome", "Chrome ayarları", "Reklam engelleyici, ana sayfa, yer imleri", True),
+    ("firefox", "Firefox ayarları", "Reklam engelleyici, ana sayfa, yer imleri", True),
+    ("varsayilan", "Varsayılan tarayıcı Chrome", "Bağlantılar Chrome'da açılır", True),
+    ("giris", "Otomatik giriş", "Kilit kuruluysa kilit yapar" if os.path.isdir("/opt/tahta-kilit") else "Tahta ogretmen hesabıyla açılır", True),
+    ("klasor", "Öğretmen Dosyaları klasörü", "Masaüstünde branş klasörleriyle", True),
+    ("temizlik", "Disk temizliği", "Çöp kutusu, önbellek, eski kayıtlar", True),
+    ("saat", "Saat eşitleme", "Saati internetten ayarlar", True),
+    ("kayit", "Kayıt dosyası", "/var/log/tahta-kurulum.log", True),
+    ("oto", "Aracı tahtaya kur", "etapadmin menüsünde görünür", True),
 ]
+# Durum sayfasında satırların grubu (listede olmayan: "Araç ve bakım")
+DURUM_GRUP = {a: "Tahta" for a in ("Tahta adı", "Bilgisayar adı", "Sistem", "IP adresi", "Boş disk", "Saat", "İnternet (EBA)", "Oturum açan kullanıcı", "Mod")}
+DURUM_GRUP.update({a: "Ayarlar" for a in ("Chrome ayarları", "Chromium ayarları", "Firefox ayarları", "Otomatik giriş", KLASOR_ADI,
+                                          "Varsayılan tarayıcı", "Saat eşitleme")})
 TR_HARF = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
 
@@ -298,12 +304,6 @@ def yayindaki_surum(kanal):
     raise RuntimeError(son_hata)
 
 
-def kenar(w, n=10):
-    for k in ("top", "bottom", "start", "end"):
-        getattr(w, "set_margin_" + k)(n)
-    return w
-
-
 def dosya_oku(yol):
     try:
         with open(yol, encoding="utf-8") as f:
@@ -312,177 +312,444 @@ def dosya_oku(yol):
         return None
 
 
+# ---------- Görünüm (2.8.0): Kilit-Pano kurulum penceresiyle aynı dil ----------
+RENK = {
+    False: dict(zemin="#eef1f5", yuz="#ffffff", yuz2="#f6f8fa", cizgi="#dde3ea", girdi="#c3cdd8", yazi="#14202e", yazi2="#36465a",
+                soluk="#5d6b7c", bant="#1e3a5f", bant_ust="#2b4d79", bant_soluk="#a9bdd6", vurgu="#1e3a5f", vurgu_z="#e3ebf5", dugme="#2563eb",
+                dugme_ust="#1d4fc4", yesil="#1f7a4d", yesil_z="#e6f3ec", amber="#a15c07", amber_z="#fcf2e2", kirmizi="#b42318", kirmizi_z="#fdecea"),
+    True: dict(zemin="#0f151d", yuz="#172130", yuz2="#1c2738", cizgi="#2a374a", girdi="#3d4d63", yazi="#e6ebf2", yazi2="#c2ccd8",
+               soluk="#95a3b5", bant="#132338", bant_ust="#22395a", bant_soluk="#8fa6c2", vurgu="#8fb4e3", vurgu_z="#22334d", dugme="#2f6bea",
+               dugme_ust="#4a80f0", yesil="#4cc38a", yesil_z="#14291f", amber="#f0b44c", amber_z="#2c2112", kirmizi="#f08a80", kirmizi_z="#2c1617"),
+}
+CSS = """
+* { font-family: "IBM Plex Sans", "Noto Sans", "DejaVu Sans", sans-serif; text-shadow: none; -gtk-icon-shadow: none; }
+window, dialog, messagedialog { background-color: @zemin; color: @yazi; }
+label { color: inherit; }
+headerbar { background: @bant; color: #ffffff; border: none; box-shadow: none; min-height: 58px; padding: 0 10px 0 14px; }
+headerbar .marka-ad { color: #ffffff; font-size: 18px; font-weight: 600; }
+headerbar .marka-surum { color: @bant_soluk; font-size: 14px; font-weight: 500; }
+headerbar button { background: transparent; border: none; box-shadow: none; color: @bant_soluk; min-width: 44px; min-height: 44px; padding: 0 6px; border-radius: 8px; }
+headerbar button:hover { background: @bant_ust; color: #ffffff; }
+headerbar button.titlebutton { min-width: 36px; }
+headerbar button.yeni-surum { background: @dugme; color: #ffffff; padding: 0 14px; min-height: 36px; font-weight: 600; }
+.yan-menu { background: @yuz; border-right: 1px solid @cizgi; padding: 14px 10px; }
+.tahta-karti { padding: 4px 10px 16px 10px; }
+.tahta-karti .ad { font-size: 21px; font-weight: 600; }
+.tahta-karti .alt { font-size: 13px; color: @soluk; }
+button.menu-oge { background: transparent; border: none; box-shadow: none; border-radius: 8px; padding: 0 12px; min-height: 46px; color: @yazi2; font-size: 15px; font-weight: 500; }
+button.menu-oge:hover { background: @yuz2; }
+button.menu-oge.secili { background: @vurgu_z; color: @vurgu; font-weight: 600; }
+.sayfa-baslik { font-size: 22px; font-weight: 600; }
+.aciklama, .ipucu { color: @soluk; font-size: 14px; }
+.bolum-ad { color: @yazi2; font-size: 14px; font-weight: 600; }
+.panel { background: @yuz; border: 1px solid @cizgi; border-radius: 10px; }
+.satir { border-bottom: 1px solid @cizgi; padding: 10px 16px; }
+.satir.son { border-bottom: none; }
+.satir .baslik { font-size: 15px; font-weight: 500; }
+.satir .alt { font-size: 13px; color: @soluk; }
+.satir .deger { font-size: 14px; color: @yazi2; }
+checkbutton.satir:hover { background: @yuz2; }
+check { min-width: 22px; min-height: 22px; margin-right: 12px; border: 2px solid @girdi; border-radius: 5px; background: @yuz; color: #ffffff; box-shadow: none; -gtk-icon-source: none; }
+check:checked { background: @dugme; border-color: @dugme; -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
+check:disabled { opacity: .5; }
+entry, textview.liste, combobox button { background: @yuz; color: @yazi; border: 1px solid @girdi; border-radius: 8px; box-shadow: none; font-size: 15px; }
+entry { min-height: 42px; padding: 0 12px; caret-color: @yazi; }
+entry:focus { border-color: @dugme; box-shadow: inset 0 0 0 1px @dugme; }
+entry selection, textview selection { background: @dugme; color: #ffffff; }
+combobox button { min-height: 42px; padding: 0 12px; }
+menu { background: @yuz; color: @yazi; }
+menu menuitem { min-height: 36px; padding: 2px 10px; color: @yazi; }
+menu menuitem:hover { background: @vurgu_z; }
+textview, textview text { background: @yuz; color: @yazi; }
+textview.liste { padding: 10px; }
+textview.gunluk, textview.gunluk text { background: @yuz2; color: @yazi2; font-family: "DejaVu Sans Mono", monospace; font-size: 13px; }
+scrolledwindow.cerceve { border: 1px solid @cizgi; border-radius: 10px; background: @yuz; }
+scrolledwindow undershoot, scrolledwindow overshoot { background: none; }
+button.dugme { background: @yuz; color: @yazi; border: 1px solid @girdi; border-radius: 8px; box-shadow: none; min-height: 42px; padding: 0 16px; font-size: 15px; font-weight: 500; }
+button.dugme:hover { background: @yuz2; }
+button.dugme.ana { background: @dugme; border-color: @dugme; color: #ffffff; font-weight: 600; padding: 0 28px; }
+button.dugme.ana:hover { background: @dugme_ust; }
+button.dugme.tehlike { color: @kirmizi; border-color: @kirmizi; }
+button.dugme.tehlike:hover { background: @kirmizi_z; }
+button.dugme:disabled { opacity: .45; }
+button.duz { background: transparent; border: none; box-shadow: none; color: @dugme_yazi; min-height: 40px; padding: 0 10px; font-size: 14px; font-weight: 500; border-radius: 8px; }
+button.duz:hover { background: @vurgu_z; }
+button:focus, checkbutton:focus { outline: 2px solid @dugme; outline-offset: -2px; }
+.alt-cubuk { background: @yuz; border-top: 1px solid @cizgi; padding: 10px 24px; }
+.durum-cubugu { background: @yuz; border-top: 1px solid @cizgi; padding: 6px 18px; color: @soluk; font-size: 13px; }
+.serit { border-radius: 10px; padding: 12px 16px; font-size: 15px; font-weight: 500; }
+.serit.tamam { background: @yesil_z; color: @yesil; }
+.serit.uyari { background: @amber_z; color: @amber; }
+.serit.hata { background: @kirmizi_z; color: @kirmizi; }
+.serit.bos { background: @vurgu_z; color: @yazi2; }
+.islem-baslik { font-size: 24px; font-weight: 600; }
+.islem-simdi { font-size: 16px; color: @yazi2; }
+.islem-simdi.tamam { color: @yesil; }
+.islem-simdi.uyari { color: @amber; }
+.islem-simdi.hata { color: @kirmizi; }
+.sayac { font-size: 15px; color: @soluk; }
+progressbar trough { background: @cizgi; border: none; border-radius: 4px; min-height: 8px; box-shadow: none; }
+progressbar progress { background: @dugme; border: none; border-radius: 4px; min-height: 8px; box-shadow: none; }
+progressbar.tamam progress { background: @yesil; }
+progressbar.uyari progress { background: @amber; }
+progressbar.hata progress { background: @kirmizi; }
+.adim { font-size: 15px; color: @soluk; padding: 7px 16px; }
+.adim.simdi { color: @yazi; font-weight: 600; }
+.adim.bitti { color: @yazi2; }
+.adim.hata { color: @kirmizi; font-weight: 600; }
+.pencere-baslik { font-size: 19px; font-weight: 600; }
+.pencere-metin { font-size: 15px; color: @yazi2; }
+dialog { border: 1px solid @girdi; }
+"""
+SIMGELER = {
+    "kur": '<path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v4a1.5 1.5 0 0 0 1.5 1.500h13A1.5 1.5 0 0 0 20 19v-4"/>',
+    "liste": '<path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="2.8"/>',
+    "durum": '<path d="M3 12h4l3 7 4-14 3 7h4"/>',
+    "yenile": '<path d="M20 11a8 8 0 0 0-14.5-3.500L4 9"/><path d="M4 4.500V9h4.5"/><path d="M4 13a8 8 0 0 0 14.5 3.500L20 15"/><path d="M20 19.500V15h-4.5"/>',
+    "geri": '<path d="M9 7L4 12l5 5"/><path d="M4 12h11a5 5 0 0 1 0 10h-2" transform="translate(0 -3)"/>',
+    "ayar": '<circle cx="12" cy="12" r="3"/><path d="M12 3v2.500M12 18.500V21M3 12h2.500M18.5 12H21M5.6 5.600l1.8 1.800M16.6 16.600l1.8 1.800M5.6 18.400l1.8-1.800M16.6 7.400l1.8-1.8"/>',
+    "ay": '<path d="M20 14.500A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.500z"/>',
+    "gunes": '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.900l1.4 1.400M17.7 17.700l1.4 1.400M4.9 19.100l1.4-1.400M17.7 6.300l1.4-1.4"/>',
+    "paylas": '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.800l7.6-4.400M8.2 13.200l7.6 4.4"/>',
+    "tamam": '<circle cx="12" cy="12" r="9"/><path d="M8 12.300l2.7 2.700L16 9.5"/>',
+    "hata": '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
+    "uyari": '<path d="M12 4L2.8 19.500h18.400z"/><path d="M12 10v4.500M12 17h.01"/>',
+    "bilgi": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+    "bilinmez": '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+    "bekle": '<circle cx="12" cy="12" r="8"/>',
+    "sifirla": '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
+}
+# İşlem ekranındaki adımlar: betiğin yazdığı "@@ADIM <kimlik>" işaretleri, betiğin çalışma sırasıyla
+ISLEM_ADIMLARI = [("guncelle", "Pardus/ETAP güncellemeleri"), ("chrome", "Chrome ayarları"), ("firefox", "Firefox ayarları"),
+                  ("giris", "Otomatik giriş"), ("klasor", "Öğretmen Dosyaları klasörü"), ("varsayilan", "Varsayılan tarayıcı"),
+                  ("temizlik", "Disk temizliği"), ("saat", "Saat eşitleme"), ("oto", "Aracın tahtaya kurulması")]
+KILIT_VAR = os.path.isdir("/opt/tahta-kilit")
+
+
+def json_dosya(yol):
+    try:
+        d = json.loads(dosya_oku(yol) or "{}")
+        return d if isinstance(d, dict) else {}
+    except ValueError:
+        return {}
+
+
+def panel_adi():
+    """Tahtanın panelde görünen adı. Kilitli tahtada kilidin ayarından, kilitsizde panelin gönderdiği addan. Yoksa ''."""
+    d = json_dosya("/etc/tahta-kilit/ayar.json") if KILIT_VAR else json_dosya(PANEL_AD_DOSYA)
+    return d["ad"].strip() if isinstance(d.get("ad"), str) else ""
+
+
+def mod_yazisi():
+    if KILIT_VAR:
+        return "Kilit-Pano kurulu, panelden yönetilir"
+    return "Kilitsiz, panelden yönetilir" if json_dosya(os.path.join(AYAR_DIZIN, "uzak.json")).get("okul") else "Tek başına, USB'den yönetilir"
+
+
+def sinif(w, *adlar):
+    for a in adlar:
+        w.get_style_context().add_class(a)
+    return w
+
+
+def sinif_sec(w, ad, hepsi=("tamam", "uyari", "hata", "bos", "simdi", "bitti")):
+    for a in hepsi:
+        w.get_style_context().remove_class(a)
+    if ad:
+        w.get_style_context().add_class(ad)
+
+
+def yazi(metin="", *siniflar, sar=False, genislik=None, **ek):
+    e = sinif(Gtk.Label(label=metin, xalign=0, **ek), *siniflar)
+    if sar:
+        e.set_line_wrap(True)
+        e.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if genislik:
+        e.set_max_width_chars(genislik)
+    return e
+
+
+def dikey(bosluk=0, *siniflar):
+    return sinif(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=bosluk), *siniflar)
+
+
+class Simge(Gtk.Image):
+    """Çizgi simge. Rengi temadan gelir; tema değişince hepsi yeniden çizilir."""
+    hepsi = weakref.WeakSet()
+    koyu = False
+
+    def __init__(self, ad, renk="yazi2", boy=20):
+        super().__init__()
+        self.ad, self.renk, self.boy = ad, renk, boy
+        Simge.hepsi.add(self)
+        self.ciz()
+
+    def ayarla(self, ad, renk):
+        self.ad, self.renk = ad, renk
+        self.ciz()
+
+    def ciz(self):
+        renk = self.renk if self.renk.startswith("#") else RENK[Simge.koyu][self.renk]
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 24 24" fill="none" stroke="%s" '
+               'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">%s</svg>') % (self.boy, self.boy, renk, SIMGELER[self.ad])
+        try:
+            y = GdkPixbuf.PixbufLoader.new_with_type("svg")
+            y.write(svg.encode("utf-8"))
+            y.close()
+            self.set_from_pixbuf(y.get_pixbuf())
+        except Exception:
+            self.clear()  # SVG yükleyicisi yoksa yazılar yeter
+
+
+def dugme(etiket, tikla, *siniflar, simge=None, renk="yazi2"):
+    b = sinif(Gtk.Button(), "dugme", *siniflar)
+    k = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+    if simge:
+        k.pack_start(Simge(simge, renk, 18), False, False, 0)
+    k.pack_start(Gtk.Label(label=etiket), False, False, 0)
+    b.add(k)
+    b.connect("clicked", tikla)
+    return b
+
+
 class Pencere(Gtk.Window):
     def __init__(self):
         super().__init__(title="Tahta Ayar")
-        self.set_default_size(760, 600)
+        self.set_icon_name("preferences-system")
+        alan = Gdk.Display.get_default().get_monitor(0).get_workarea()
+        self.set_default_size(min(1040, alan.width - 40), min(760, alan.height - 60))
+        self.set_position(Gtk.WindowPosition.CENTER)
         self.calisiyor = False
+        self.uyarilar = []
         self.ayar = Gtk.Settings.get_default()
+        # Görünüm tahtadaki masaüstü temasından etkilenmesin
+        self.ayar.set_property("gtk-theme-name", "Adwaita")
+        self.stil = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.stil, Gtk.STYLE_PROVIDER_PRIORITY_USER)
         # Parola yalnız bu pencere açıkken bellekte durur, hiçbir dosyaya yazılmaz (2.1.0)
         self.parola = None
         self.kanal_yukleniyor = False
 
         # Başlık çubuğu: ad + sürüm, gece/gündüz, paylaş
         hb = Gtk.HeaderBar(show_close_button=True)
-        hb.set_title("Tahta Ayar")
-        hb.set_subtitle("sürüm " + SURUM)
+        hb.set_custom_title(Gtk.Box())
+        marka = Gtk.Box(spacing=10)
+        marka.pack_start(Simge("ayar", "#ffffff", 24), False, False, 0)
+        marka.pack_start(yazi("Tahta Ayar", "marka-ad"), False, False, 0)
+        marka.pack_start(yazi("v" + SURUM, "marka-surum"), False, False, 0)
+        hb.pack_start(marka)
         self.set_titlebar(hb)
-        self.tema_btn = Gtk.Button(label="🌙 Gece")
-        self.tema_btn.set_tooltip_text("Gece / gündüz modu")
-        self.tema_btn.connect("clicked", self.tema_degistir)
-        hb.pack_end(self.tema_btn)
-        paylas = Gtk.Button(label="📤 Paylaş")
-        paylas.set_tooltip_text("Betiği USB belleğe ya da bir klasöre kopyala")
+        paylas = Gtk.Button(tooltip_text="Paylaş: betiği USB belleğe ya da bir klasöre kopyala")
+        paylas.add(Simge("paylas", "#ffffff"))
+        paylas.get_accessible().set_name("Paylaş")
         paylas.connect("clicked", self.paylas)
         hb.pack_end(paylas)
-        self.yeni_btn = Gtk.Button(label="⬆ Yeni sürüm")
-        self.yeni_btn.get_style_context().add_class("suggested-action")
+        self.tema_btn = Gtk.Button(tooltip_text="Gece / gündüz modu")
+        self.tema_simge = Simge("ay", "#ffffff")
+        self.tema_btn.add(self.tema_simge)
+        self.tema_btn.get_accessible().set_name("Gece / gündüz modu")
+        self.tema_btn.connect("clicked", self.tema_degistir)
+        hb.pack_end(self.tema_btn)
+        self.yeni_btn = sinif(Gtk.Button(label="Yeni sürüm", valign=Gtk.Align.CENTER), "yeni-surum")
         self.yeni_btn.set_no_show_all(True)
-        self.yeni_btn.connect("clicked", lambda _: self.defter.set_current_page(3))
-        hb.pack_start(self.yeni_btn)
+        self.yeni_btn.connect("clicked", lambda _: self.sayfa_ac("guncelleme"))
+        hb.pack_end(self.yeni_btn)
 
-        ana = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 12)
-        self.add(ana)
-        self.defter = Gtk.Notebook()
-        ana.pack_start(self.defter, True, True, 0)
-        self.defter.append_page(self.kurulum_sayfasi(), Gtk.Label(label="Kurulum"))
-        self.defter.append_page(self.listeler_sayfasi(), Gtk.Label(label="Listeler"))
-        self.defter.append_page(self.durum_sayfasi(), Gtk.Label(label="Durum"))
-        self.defter.append_page(self.guncelleme_sayfasi(), Gtk.Label(label="Güncelleme"))
-        self.defter.connect("switch-page", self.sayfa_degisti)
+        # Yığın: ana ekran (menü + sayfalar) ve tam pencere işlem ekranı
+        self.yigin = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=150)
+        self.add(self.yigin)
+        self.sayfalar = Gtk.Stack()
+        self.menu = {}
+        ana = dikey()
+        govde = Gtk.Box()
+        ana.pack_start(govde, True, True, 0)
+        govde.pack_start(self.menu_yap(), False, False, 0)
+        govde.pack_start(self.sayfalar, True, True, 0)
+        for ad, yap in (("kurulum", self.kurulum_sayfasi), ("listeler", self.listeler_sayfasi), ("durum", self.durum_sayfasi),
+                        ("guncelleme", self.guncelleme_sayfasi), ("sifirla", self.sifirla_sayfasi)):
+            self.sayfalar.add_named(yap(), ad)
+        alt = sinif(Gtk.Box(), "durum-cubugu")
+        alt.pack_start(yazi("© 2026-2027 Mehmet Karadeniz"), False, False, 0)
+        alt.pack_end(yazi("Bilgisayar adı: " + socket.gethostname()), False, False, 0)
+        ana.pack_start(alt, False, False, 0)
+        self.yigin.add_named(ana, "ana")
+        self.yigin.add_named(self.islem_ekrani(), "islem")
+
+        self.tema_uygula(False)
+        self.connect("delete-event", self.kapanabilir_mi)
         self.connect("destroy", self.kapanirken)
         GLib.idle_add(self.guncelleme_denetle)
 
-        imza = Gtk.Label(label="© 2026-2027 Mehmet Karadeniz · Tahta Ayar " + SURUM)
-        imza.set_opacity(0.6)
-        ana.pack_start(imza, False, False, 0)
+    # ---------------- İskelet ----------------
+    def menu_yap(self):
+        k = dikey(4, "yan-menu")
+        k.set_size_request(224, -1)
+        kart = dikey(2, "tahta-karti")
+        kart.pack_start(yazi(panel_adi() or socket.gethostname(), "ad", sar=True, genislik=14), False, False, 0)
+        kart.pack_start(yazi(mod_yazisi(), "alt", sar=True, genislik=24), False, False, 0)
+        k.pack_start(kart, False, False, 0)
+        for ad, etiket, simge in (("kurulum", "Kurulum", "kur"), ("listeler", "Listeler", "liste"), ("durum", "Durum", "durum"),
+                                  ("guncelleme", "Güncelleme", "yenile"), ("sifirla", "Sıfırla", "sifirla")):
+            b = sinif(Gtk.Button(), "menu-oge")
+            ic = Gtk.Box(spacing=12)
+            s = Simge(simge)
+            ic.pack_start(s, False, False, 0)
+            ic.pack_start(yazi(etiket), False, False, 0)
+            b.add(ic)
+            b.connect("clicked", lambda _, a=ad: self.sayfa_ac(a))
+            k.pack_start(b, False, False, 0)
+            self.menu[ad] = (b, s)
+        return k
+
+    def sayfa_ac(self, ad):
+        self.yigin.set_visible_child_name("ana")
+        self.sayfalar.set_visible_child_name(ad)
+        for a, (b, s) in self.menu.items():
+            (b.get_style_context().add_class if a == ad else b.get_style_context().remove_class)("secili")
+            s.ayarla(s.ad, "vurgu" if a == ad else "yazi2")
+        if ad == "durum" and not self.calisiyor:
+            self.durum_yenile()
+
+    def sayfa_yap(self, baslik, aciklama=None, alt=None, kaydir=True):
+        """Sayfa kalıbı: başlık, içerik, isteğe bağlı sabit alt çubuk. (dış kutu, içerik kutusu) döner."""
+        dis = dikey()
+        ic = dikey(14)
+        ic.set_property("margin", 24)
+        bas = dikey(4)
+        bas.pack_start(yazi(baslik, "sayfa-baslik"), False, False, 0)
+        if aciklama:
+            bas.pack_start(yazi(aciklama, "aciklama", sar=True, genislik=80), False, False, 0)
+        ic.pack_start(bas, False, False, 0)
+        if kaydir:
+            k = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            k.add(ic)
+            dis.pack_start(k, True, True, 0)
+        else:
+            dis.pack_start(ic, True, True, 0)
+        if alt:
+            dis.pack_start(alt, False, False, 0)
+        return dis, ic
+
+    @staticmethod
+    def bolum(baslik, satirlar):
+        k = dikey(6)
+        k.pack_start(yazi(baslik, "bolum-ad"), False, False, 0)
+        p = dikey(0, "panel")
+        for i, s in enumerate(satirlar):
+            sinif(s, "satir", *(["son"] if i == len(satirlar) - 1 else []))
+            p.pack_start(s, False, False, 0)
+        k.pack_start(p, False, False, 0)
+        return k
 
     # ---------------- Kurulum ----------------
     def kurulum_sayfasi(self):
-        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10))
-
-        kur_cerceve = Gtk.Frame(label=" Kurulum ")
-        kk = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
-        kur_cerceve.add(kk)
-        satir = Gtk.Box(spacing=8)
-        satir.pack_start(Gtk.Label(label="Ana sayfa:"), False, False, 0)
-        self.anasayfa = Gtk.Entry(text="https://www.google.com")
-        satir.pack_start(self.anasayfa, True, True, 0)
-        kk.pack_start(satir, False, False, 0)
-        secimler = {}
-        try:
-            secimler = json.loads(dosya_oku(SECIM_DOSYA) or "{}")
-        except Exception:
-            pass
-        izgara = Gtk.Grid(column_spacing=16, row_spacing=4)
+        secimler = json_dosya(SECIM_DOSYA)
         self.adim_kutulari = {}
-        for i, (anahtar, etiket, varsayilan) in enumerate(ADIMLAR):
-            cb = Gtk.CheckButton(label=etiket)
-            cb.set_active(secimler.get(anahtar, varsayilan))
-            self.adim_kutulari[anahtar] = cb
-            izgara.attach(cb, i % 2, i // 2, 1, 1)
-        kk.pack_start(izgara, False, False, 0)
-        tum = Gtk.Box(spacing=8)
-        hepsi = Gtk.Button(label="Tümünü seç")
-        hepsi.connect("clicked", lambda _: [c.set_active(True) for c in self.adim_kutulari.values()])
-        hicbiri = Gtk.Button(label="Hiçbirini seçme")
-        hicbiri.connect("clicked", lambda _: [c.set_active(False) for c in self.adim_kutulari.values()])
-        tum.pack_start(hepsi, False, False, 0)
-        tum.pack_start(hicbiri, False, False, 0)
-        kk.pack_start(tum, False, False, 0)
+        satir = {}
+        for anahtar, etiket, aciklama, varsayilan in ADIMLAR:
+            cb = Gtk.CheckButton()
+            ic = dikey(1)
+            ic.pack_start(yazi(etiket, "baslik", sar=True, genislik=34), False, False, 0)
+            ic.pack_start(yazi(aciklama, "alt", sar=True, genislik=40), False, False, 0)
+            cb.add(ic)
+            cb.set_active(bool(secimler.get(anahtar, varsayilan)))
+            cb.connect("toggled", lambda _: self.secim_say())
+            self.adim_kutulari[anahtar] = satir[anahtar] = cb
 
-        ad_satir = Gtk.Box(spacing=8)
-        ad_satir.pack_start(Gtk.Label(label="Tahta adı:"), False, False, 0)
-        self.tahta_adi = Gtk.Entry(placeholder_text="boş bırakırsan değişmez (ör. 6-a)")
-        self.tahta_adi.set_text(secimler.get("tahta_adi", ""))
-        ad_satir.pack_start(self.tahta_adi, True, True, 0)
-        self.tahta_adi_onizleme = Gtk.Label(label="", xalign=0)
-        self.tahta_adi_onizleme.set_opacity(0.7)
+        self.anasayfa = Gtk.Entry(text="https://www.google.com")
+        ana_satir = dikey(6)
+        ana_satir.pack_start(yazi("Ana sayfa", "baslik"), False, False, 0)
+        ana_satir.pack_start(self.anasayfa, False, False, 0)
+
+        self.tahta_adi = Gtk.Entry(placeholder_text="Boş bırakılırsa değişmez")
+        self.tahta_adi.set_text(str(secimler.get("tahta_adi", "")))
+        self.tahta_adi_onizleme = yazi("", "alt", sar=True, genislik=40)
+        ad_satir = dikey(6)
+        ad_satir.pack_start(yazi("Bilgisayar adı (ağda görünen)", "baslik"), False, False, 0)
+        ad_satir.pack_start(self.tahta_adi, False, False, 0)
         ad_satir.pack_start(self.tahta_adi_onizleme, False, False, 0)
-        self.tahta_adi.connect("changed", lambda e: self.tahta_adi_onizleme.set_text(
-            ("→ " + tahta_adi_duzelt(e.get_text())) if e.get_text().strip() else ""))
-        kk.pack_start(ad_satir, False, False, 0)
-        kk.pack_start(Gtk.Label(label="Ana sayfa, yer imleri ve branşlar 'Kur' denince betiğe kaydedilir.", xalign=0), False, False, 0)
-        self.kur_btn = Gtk.Button(label="Kur")
-        self.kur_btn.get_style_context().add_class("suggested-action")
-        self.kur_btn.connect("clicked", self.kur)
-        kk.pack_start(self.kur_btn, False, False, 0)
-        kutu.pack_start(kur_cerceve, False, False, 0)
+        self.tahta_adi.connect("changed", lambda _: self.ad_onizle())
+        self.ad_onizle()
 
-        sif_cerceve = Gtk.Frame(label=" Sıfırla ")
-        sk = kenar(Gtk.Box(spacing=8))
-        sif_cerceve.add(sk)
-        self.sifirla_btn = Gtk.Button(label="Sadece bu betiğin ayarlarını kaldır")
-        self.sifirla_btn.connect("clicked", self.sifirla)
-        sk.pack_start(self.sifirla_btn, True, True, 0)
-        self.fabrika_btn = Gtk.Button(label="İlk açılış ayarlarına döndür")
-        self.fabrika_btn.get_style_context().add_class("destructive-action")
-        self.fabrika_btn.connect("clicked", self.fabrika)
-        sk.pack_start(self.fabrika_btn, True, True, 0)
-        kutu.pack_start(sif_cerceve, False, False, 0)
+        alt = sinif(Gtk.Box(spacing=8), "alt-cubuk")
+        self.secim_yazi = yazi("", "ipucu")
+        alt.pack_start(self.secim_yazi, False, False, 0)
+        self.tum_btn = sinif(Gtk.Button(label="Tümünü seç"), "duz")
+        self.tum_btn.connect("clicked", self.tumunu_sec)
+        alt.pack_start(self.tum_btn, False, False, 0)
+        self.kur_btn = dugme("Kur", self.kur, "ana")
+        alt.pack_end(self.kur_btn, False, False, 0)
 
-        kaydir = Gtk.ScrolledWindow()
-        kaydir.set_vexpand(True)
-        self.cikti = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
-        kaydir.add(self.cikti)
-        kutu.pack_start(kaydir, True, True, 0)
-        return kutu
+        dis, ic = self.sayfa_yap("Kurulum", "Tahtaya uygulanacak ayarları seçin, sonra Kur'a basın.", alt)
+        iki = Gtk.Box(spacing=18, homogeneous=True)
+        sol, sag = dikey(16), dikey(16)
+        sol.pack_start(self.bolum("Tarayıcılar", [satir["chrome"], satir["firefox"], satir["varsayilan"], ana_satir]), False, False, 0)
+        sol.pack_start(self.bolum("Sistem", [satir["guncelle"], satir["oto"]]), False, False, 0)
+        sag.pack_start(self.bolum("Oturum ve masaüstü", [satir["giris"], satir["klasor"], ad_satir]), False, False, 0)
+        sag.pack_start(self.bolum("Bakım", [satir["temizlik"], satir["saat"], satir["kayit"]]), False, False, 0)
+        iki.pack_start(sol, True, True, 0)
+        iki.pack_start(sag, True, True, 0)
+        ic.pack_start(iki, False, False, 0)
+        self.secim_say()
+        return dis
+
+    def ad_onizle(self):
+        m = self.tahta_adi.get_text().strip()
+        d = tahta_adi_duzelt(m)
+        if m and d != m:
+            t = "Şöyle yazılacak: " + d if d else "Bu ad kullanılamaz: harf ya da rakam yazın."
+        elif panel_adi() or mod_yazisi().endswith("panelden yönetilir"):
+            t = "Paneldeki tahta adını değiştirmez. Panel adı panelden değişir."
+        else:
+            t = "Şimdiki ad: " + socket.gethostname()
+        self.tahta_adi_onizleme.set_text(t)
+
+    def secim_say(self):
+        n = sum(c.get_active() for c in self.adim_kutulari.values())
+        self.secim_yazi.set_text("%d / %d ayar seçili" % (n, len(self.adim_kutulari)))
+        self.tum_btn.set_label("Seçimi kaldır" if n == len(self.adim_kutulari) else "Tümünü seç")
+
+    def tumunu_sec(self, _):
+        sec = not all(c.get_active() for c in self.adim_kutulari.values())
+        for c in self.adim_kutulari.values():
+            c.set_active(sec)
 
     # ---------------- Listeler ----------------
     def metin_kutusu(self, baslik, aciklama):
-        cerceve = Gtk.Frame(label=" " + baslik + " ")
-        ic = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), 8)
-        cerceve.add(ic)
-        lbl = Gtk.Label(label=aciklama, xalign=0)
-        lbl.set_line_wrap(True)
-        lbl.set_opacity(0.7)
-        ic.pack_start(lbl, False, False, 0)
-        kaydir = Gtk.ScrolledWindow()
-        kaydir.set_vexpand(True)
-        tv = Gtk.TextView(monospace=True)
+        k = dikey(6)
+        k.pack_start(yazi(baslik, "bolum-ad"), False, False, 0)
+        k.pack_start(yazi(aciklama, "ipucu", sar=True, genislik=44), False, False, 0)
+        kaydir = sinif(Gtk.ScrolledWindow(vexpand=True), "cerceve")
+        tv = sinif(Gtk.TextView(left_margin=12, right_margin=12, top_margin=10, bottom_margin=10, pixels_below_lines=6), "metin")
         kaydir.add(tv)
-        ic.pack_start(kaydir, True, True, 0)
-        return cerceve, tv
+        k.pack_start(kaydir, True, True, 0)
+        return k, tv
 
     def listeler_sayfasi(self):
-        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
-        yan = Gtk.Box(spacing=10, homogeneous=True)
-        c1, self.imler_tv = self.metin_kutusu(
-            "Yer imleri", "Her satıra bir site: Ad | Adres\nÖrnek: EBA | https://www.eba.gov.tr")
-        c2, self.brans_tv = self.metin_kutusu(
-            "Branş klasörleri", "Her satıra bir klasör adı.\nMasaüstü > " + KLASOR_ADI + " içinde oluşturulur.")
+        alt = sinif(Gtk.Box(spacing=8), "alt-cubuk")
+        self.liste_durum = yazi("", "ipucu", sar=True, genislik=50)
+        alt.pack_start(self.liste_durum, True, True, 0)
+        alt.pack_end(dugme("Kaydet", lambda _: self.listeleri_kaydet(goster=True), "ana"), False, False, 0)
+        alt.pack_end(dugme("Varsayılana dön", self.listeleri_varsayilana), False, False, 0)
+        dis, kutu = self.sayfa_yap("Listeler", "Değişiklik tahtaya Kurulum sayfasında Kur denince uygulanır.", alt, kaydir=False)
+        yan = Gtk.Box(spacing=18, homogeneous=True)
+        c1, self.imler_tv = self.metin_kutusu("Yer imleri", "Her satıra bir site: EBA | https://www.eba.gov.tr")
+        c2, self.brans_tv = self.metin_kutusu("Branş klasörleri", "Her satıra bir klasör adı.")
         yan.pack_start(c1, True, True, 0)
         yan.pack_start(c2, True, True, 0)
         kutu.pack_start(yan, True, True, 0)
 
-        alt = Gtk.Box(spacing=8)
-        self.liste_durum = Gtk.Label(label="", xalign=0)
-        alt.pack_start(self.liste_durum, True, True, 0)
-        varsayilan = Gtk.Button(label="Varsayılana dön")
-        varsayilan.connect("clicked", self.listeleri_varsayilana)
-        alt.pack_end(varsayilan, False, False, 0)
-        kaydet = Gtk.Button(label="Kaydet")
-        kaydet.get_style_context().add_class("suggested-action")
-        kaydet.connect("clicked", lambda _: self.listeleri_kaydet(goster=True))
-        alt.pack_end(kaydet, False, False, 0)
-        kutu.pack_start(alt, False, False, 0)
-
         # Listeler betiğin içinden gelir. Betiğe yazılamamışsa yerel yedek kullanılır.
         imler, brans, anasayfa = BETIK_IMLER, BETIK_BRANS, BETIK_ANASAYFA
-        kayit = dosya_oku(AYAR_DOSYA)
-        if kayit:
-            try:
-                d = json.loads(kayit)
-                if d.get("sadece_yerel"):
-                    imler = d.get("yer_imleri", imler)
-                    brans = d.get("branslar", brans)
-                    anasayfa = d.get("anasayfa", anasayfa)
-            except Exception:
-                pass
+        d = json_dosya(AYAR_DOSYA)
+        if d.get("sadece_yerel"):
+            imler = d.get("yer_imleri", imler)
+            brans = d.get("branslar", brans)
+            anasayfa = d.get("anasayfa", anasayfa)
         self.imler_tv.get_buffer().set_text(self.imler_gorunum(imler))
         self.brans_tv.get_buffer().set_text(brans)
         self.anasayfa.set_text(anasayfa or FABRIKA_ANASAYFA)
-        return kutu
+        return dis
 
     @staticmethod
     def imler_gorunum(metin):
@@ -529,19 +796,19 @@ class Pencere(Gtk.Window):
                            "branslar": "\n".join(branslar)}, f, ensure_ascii=False, indent=2)
         except Exception as e:
             if yerel:
-                self.liste_durum.set_text("✖ Kaydedilemedi: %s" % e)
+                self.liste_durum.set_text("Kaydedilemedi: %s" % e)
                 return imler, branslar, hatali
         if yerel:
-            self.liste_durum.set_text("⚠ Betiğe yazılamadı (%s). Listeler yalnızca bu hesapta saklandı." % hata)
+            self.liste_durum.set_text("Betiğe yazılamadı (%s). Listeler yalnızca bu hesapta saklandı." % hata)
         elif goster:
-            m = "✔ Betiğe kaydedildi: %d yer imi, %d branş." % (len(imler), len(branslar))
+            m = "Kaydedildi: %d yer imi, %d branş." % (len(imler), len(branslar))
             if hatali:
-                m += "  ✖ Atlanan satır: " + ", ".join(hatali[:3]) + ("…" if len(hatali) > 3 else "")
+                m += " Atlanan satır: " + ", ".join(hatali[:3]) + ("…" if len(hatali) > 3 else "")
             self.liste_durum.set_text(m)
         return imler, branslar, hatali
 
     def listeleri_varsayilana(self, _):
-        if self.soru("Listeler varsayılana dönsün mü?", "Yer imleri, branşlar ve ana sayfa ilk haline döner."):
+        if self.soru("Listeler varsayılana dönsün mü?", "Yer imleri, branşlar ve ana sayfa ilk haline döner.", "Varsayılana dön"):
             self.imler_tv.get_buffer().set_text(self.imler_gorunum(FABRIKA_IMLER))
             self.brans_tv.get_buffer().set_text(FABRIKA_BRANS)
             self.anasayfa.set_text(FABRIKA_ANASAYFA)
@@ -549,39 +816,36 @@ class Pencere(Gtk.Window):
 
     # ---------------- Durum ----------------
     def durum_sayfasi(self):
-        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8))
-        ust = Gtk.Box(spacing=8)
-        self.durum_saat = Gtk.Label(label="", xalign=0)
-        self.durum_saat.set_opacity(0.7)
-        ust.pack_start(self.durum_saat, True, True, 0)
-        yenile = Gtk.Button(label="🔄 Yenile")
-        yenile.connect("clicked", lambda _: self.durum_yenile())
-        ust.pack_end(yenile, False, False, 0)
-        rapor = Gtk.Button(label="📄 Raporu kaydet")
-        rapor.set_tooltip_text("Durum bilgilerini metin dosyası olarak USB belleğe ya da bir klasöre kaydet")
-        rapor.connect("clicked", self.rapor_kaydet)
-        ust.pack_end(rapor, False, False, 0)
+        alt = sinif(Gtk.Box(spacing=8), "alt-cubuk")
+        self.durum_saat = yazi("", "ipucu")
+        alt.pack_start(self.durum_saat, True, True, 0)
+        self.yenile_btn = dugme("Yenile", lambda _: self.durum_yenile(), simge="yenile")
+        alt.pack_end(self.yenile_btn, False, False, 0)
+        r = dugme("Raporu kaydet", self.rapor_kaydet)
+        r.set_tooltip_text("Durum bilgilerini metin dosyası olarak USB belleğe ya da bir klasöre kaydet")
+        alt.pack_end(r, False, False, 0)
         self.son_durum = []
-        kutu.pack_start(ust, False, False, 0)
-        kaydir = Gtk.ScrolledWindow()
-        kaydir.set_vexpand(True)
-        self.durum_liste = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        kaydir.add(self.durum_liste)
-        kutu.pack_start(kaydir, True, True, 0)
-        return kutu
+        dis, ic = self.sayfa_yap("Durum", None, alt)
+        self.durum_serit = Gtk.Box(spacing=10)
+        sinif(self.durum_serit, "serit", "bos")
+        self.durum_serit_simge = Simge("bekle", "soluk", 22)
+        self.durum_serit_yazi = yazi("Kontrol ediliyor…", sar=True, genislik=70)
+        self.durum_serit.pack_start(self.durum_serit_simge, False, False, 0)
+        self.durum_serit.pack_start(self.durum_serit_yazi, True, True, 0)
+        ic.pack_start(self.durum_serit, False, False, 0)
+        self.durum_liste = dikey(16)
+        ic.pack_start(self.durum_liste, False, False, 0)
+        return dis
 
     def durum_satiri(self, isaret, baslik, deger):
-        satir = kenar(Gtk.Box(spacing=10), 6)
-        i = Gtk.Label(label=isaret)
-        i.set_size_request(28, -1)
-        satir.pack_start(i, False, False, 0)
-        b = Gtk.Label(label=baslik, xalign=0)
-        b.set_size_request(220, -1)
-        satir.pack_start(b, False, False, 0)
-        d = Gtk.Label(label=deger, xalign=0, selectable=True)
-        d.set_line_wrap(True)
-        satir.pack_start(d, True, True, 0)
-        self.durum_liste.add(satir)
+        simge, renk = {"✔": ("tamam", "yesil"), "✖": ("hata", "kirmizi"), "ℹ": ("bilgi", "soluk")}.get(isaret, ("bilinmez", "amber"))
+        s = Gtk.Box(spacing=12)
+        s.pack_start(Simge(simge, renk), False, False, 0)
+        b = yazi(baslik, "baslik", sar=True)
+        b.set_size_request(210, -1)
+        s.pack_start(b, False, False, 0)
+        s.pack_start(yazi(deger, "deger", sar=True, genislik=60), True, True, 0)
+        return s
 
     def durum_bilgileri(self):
         """Arka planda çalışır. (işaret, başlık, değer) listesi döndürür."""
@@ -593,7 +857,8 @@ class Pencere(Gtk.Window):
             if s.startswith("PRETTY_NAME="):
                 os_ad = s.split("=", 1)[1].strip('"')
         S.append((bilgi, "Sistem", os_ad))
-        S.append((bilgi, "Tahta adı", socket.gethostname()))
+        S.append((bilgi, "Tahta adı", panel_adi() or ("panelden henüz gelmedi" if mod_yazisi().endswith("panelden yönetilir") else "panele bağlı değil")))
+        S.append((bilgi, "Bilgisayar adı", socket.gethostname()))
         try:
             ip = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=3).stdout.split()
         except Exception:
@@ -658,8 +923,9 @@ class Pencere(Gtk.Window):
 
         # Mod: kilit kuruluysa otomatik giriş kilidin dosyasında, değilse betiğin
         yonetilen = os.path.isdir("/opt/tahta-kilit")
+        uzak = json_dosya(os.path.join(AYAR_DIZIN, "uzak.json"))
         S.append((bilgi, "Mod", "yönetilen (kilit kurulu, panelden güncellenir)" if yonetilen
-                  else "tek başına (kilit yok, USB'den güncellenir)"))
+                  else "kilitsiz (panelden yönetilir)" if uzak.get("okul") else "tek başına (kilit yok, USB'den güncellenir)"))
         yol = (dosya_oku(os.path.join(DURUM_DIZIN, "kurulum-yolu")) or "").strip()
         S.append((bilgi, "Kurulum yolu", {"panel": "panel", "usb": "USB"}.get(yol, "bilinmiyor")))
         m = dosya_oku("/etc/lightdm/lightdm.conf.d/99-tahta-kilit.conf" if yonetilen
@@ -733,7 +999,7 @@ class Pencere(Gtk.Window):
         # Kendini güncelleme
         ks = kurulu_surum()
         S.append((ok if ks else no, "Tahtaya kurulu araç", ("sürüm " + ks + " · " + KURULU_YOL) if ks else "kurulu değil"))
-        S.append((bilgi, "Güncelleme", ("panelden" if yonetilen else "USB'den yeni sürümle Kur") + " · kanal: "
+        S.append((bilgi, "Güncelleme", ("panelden" if yonetilen or uzak.get("okul") else "USB'den yeni sürümle Kur") + " · kanal: "
                   + ("deneme" if kanal_oku() == "deneme" else "kararlı")))
         try:
             su = json.loads(dosya_oku(os.path.join(DURUM_DIZIN, "son-uygulama.json")) or "{}")
@@ -752,8 +1018,7 @@ class Pencere(Gtk.Window):
         return S
 
     def durum_yenile(self):
-        for c in self.durum_liste.get_children():
-            self.durum_liste.remove(c)
+        self.yenile_btn.set_sensitive(False)
         self.durum_saat.set_text("Kontrol ediliyor…")
 
         def is_():
@@ -789,35 +1054,41 @@ class Pencere(Gtk.Window):
 
     def durum_goster(self, veri):
         self.son_durum = veri
+        self.yenile_btn.set_sensitive(True)
         for c in self.durum_liste.get_children():
             self.durum_liste.remove(c)
+        gruplar = {}
         for s in veri:
-            self.durum_satiri(*s)
+            gruplar.setdefault(DURUM_GRUP.get(s[1], "Araç ve bakım"), []).append(s)
+        for ad in ("Tahta", "Ayarlar", "Araç ve bakım"):
+            if ad in gruplar:
+                self.durum_liste.pack_start(self.bolum(ad, [self.durum_satiri(*s) for s in gruplar[ad]]), False, False, 0)
         self.durum_liste.show_all()
+        kotu = [b for i, b, _ in veri if i == "✖"]
+        sinif_sec(self.durum_serit, "uyari" if kotu else "tamam")
+        self.durum_serit_simge.ayarla("uyari" if kotu else "tamam", "amber" if kotu else "yesil")
+        self.durum_serit_yazi.set_text("%d konu ilgi istiyor: %s" % (len(kotu), ", ".join(kotu)) if kotu else "Denetlenen ayarlarda sorun yok.")
         self.durum_saat.set_text("Son kontrol: " + time.strftime("%H:%M:%S"))
         return False
 
-    def sayfa_degisti(self, _defter, _sayfa, no):
-        if no == 2 and not self.calisiyor:
-            self.durum_yenile()
-
     # ---------------- Güncelleme ----------------
     def guncelleme_sayfasi(self):
-        kutu = kenar(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10))
-        izgara = Gtk.Grid(column_spacing=16, row_spacing=8)
+        dis, ic = self.sayfa_yap("Güncelleme", (
+            "Kilit-Pano kurulu: yeni sürüm panelden gelir." if KILIT_VAR else
+            "Yeni sürüm panelden gelir ya da USB bellekten kurulur." if mod_yazisi().endswith("panelden yönetilir") else
+            "Yeni sürümü USB bellekten açıp Kurulum sayfasında Kur'a basın.") + " İnternette yayın varsa buradan da kurulabilir; yalnız imzası doğrulanan sürüm kurulur.")
         self.g_etiket = {}
-        satirlar = [("dosya", "Bu dosyanın sürümü"), ("kurulu", "Tahtaya kurulu sürüm"),
-                    ("yayin", "Yayındaki sürüm"), ("not", "Bu sürümde"), ("son", "Son güncelleme")]
-        for i, (k, baslik) in enumerate(satirlar):
-            izgara.attach(Gtk.Label(label=baslik, xalign=0), 0, i, 1, 1)
-            e = Gtk.Label(label="…", xalign=0, selectable=True)
-            e.set_line_wrap(True)
-            e.set_max_width_chars(60)
-            izgara.attach(e, 1, i, 1, 1)
-            self.g_etiket[k] = e
+        satirlar = []
+        for k, baslik in (("dosya", "Bu dosyanın sürümü"), ("kurulu", "Tahtaya kurulu sürüm"), ("yayin", "İnternetteki yayın"),
+                          ("not", "Yayının notu"), ("son", "Son güncelleme")):
+            s = Gtk.Box(spacing=12)
+            b = yazi(baslik, "baslik")
+            b.set_size_request(210, -1)
+            s.pack_start(b, False, False, 0)
+            self.g_etiket[k] = yazi("…", "deger", sar=True, genislik=50)
+            s.pack_start(self.g_etiket[k], True, True, 0)
+            satirlar.append(s)
         self.g_etiket["dosya"].set_text(SURUM)
-        n = len(satirlar)
-        izgara.attach(Gtk.Label(label="Güncelleme kanalı", xalign=0), 0, n, 1, 1)
         self.kanal_kutu = Gtk.ComboBoxText()
         self.kanal_kutu.append("kararli", "Kararlı (tüm tahtalar)")
         self.kanal_kutu.append("deneme", "Deneme (önce bu tahtada dene)")
@@ -825,32 +1096,22 @@ class Pencere(Gtk.Window):
         self.kanal_kutu.set_active_id(kanal_oku())
         self.kanal_yukleniyor = False
         self.kanal_kutu.connect("changed", self.kanal_degisti)
-        izgara.attach(self.kanal_kutu, 1, n, 1, 1)
-        kutu.pack_start(izgara, False, False, 0)
-
-        bilgi = Gtk.Label(xalign=0, label=(
-            "Araç tahtaya kuruluysa günde bir kez kendisi denetler. Yeni sürüm yalnızca imzası "
-            "doğrulanırsa kurulur. Yayıncının seçtiği ayarlar tahta yeniden açılınca, "
-            "giriş ekranından önce uygulanır."))
-        bilgi.set_line_wrap(True)
-        bilgi.set_max_width_chars(70)
-        bilgi.set_opacity(0.7)
-        kutu.pack_start(bilgi, False, False, 0)
-
-        dugme = Gtk.Box(spacing=8)
-        denetle = Gtk.Button(label="🔄 Denetle")
-        denetle.connect("clicked", lambda _: self.guncelleme_denetle())
-        dugme.pack_start(denetle, False, False, 0)
-        self.guncelle_btn = Gtk.Button(label="⬆ Güncelle")
-        self.guncelle_btn.get_style_context().add_class("suggested-action")
+        s = Gtk.Box(spacing=12)
+        b = yazi("Yayın kanalı", "baslik")
+        b.set_size_request(210, -1)
+        s.pack_start(b, False, False, 0)
+        s.pack_start(self.kanal_kutu, False, False, 0)
+        satirlar.append(s)
+        ic.pack_start(self.bolum("Sürümler", satirlar), False, False, 0)
+        d = Gtk.Box(spacing=8)
+        self.guncelle_btn = dugme("Güncelle", self.guncelle, "ana")
         self.guncelle_btn.set_sensitive(False)
-        self.guncelle_btn.connect("clicked", self.guncelle)
-        dugme.pack_start(self.guncelle_btn, False, False, 0)
-        self.geri_btn = Gtk.Button(label="↩ Önceki sürüme dön")
-        self.geri_btn.connect("clicked", self.geri_al)
-        dugme.pack_start(self.geri_btn, False, False, 0)
-        kutu.pack_start(dugme, False, False, 0)
-        return kutu
+        d.pack_start(self.guncelle_btn, False, False, 0)
+        d.pack_start(dugme("Denetle", lambda _: self.guncelleme_denetle(), simge="yenile"), False, False, 0)
+        self.geri_btn = dugme("Önceki sürüme dön", self.geri_al, simge="geri")
+        d.pack_start(self.geri_btn, False, False, 0)
+        ic.pack_start(d, False, False, 0)
+        return dis
 
     def guncelleme_denetle(self):
         self.g_etiket["yayin"].set_text("denetleniyor…")
@@ -893,7 +1154,7 @@ class Pencere(Gtk.Window):
         self.g_etiket["not"].set_text(d.get("not") or "-")
         self.guncelle_btn.set_sensitive(yeni and not self.calisiyor)
         if yeni:
-            self.yeni_btn.set_label("⬆ Yeni sürüm " + yayin)
+            self.yeni_btn.set_label("Yeni sürüm " + yayin)
             self.yeni_btn.show()
         else:
             self.yeni_btn.hide()
@@ -906,7 +1167,7 @@ class Pencere(Gtk.Window):
     def geri_al(self, _):
         if self.soru("Önceki sürüme dönülsün mü?",
                      "Tahtaya kurulu araç bir önceki sürümüne döner. Geri alınan sürüm otomatik "
-                     "olarak yeniden kurulmaz."):
+                     "olarak yeniden kurulmaz.", "Önceki sürüme dön"):
             self.yetkili_calistir(["--geri-al"], bitince=self.guncelleme_denetle)
 
     def kanal_degisti(self, kutu):
@@ -914,32 +1175,146 @@ class Pencere(Gtk.Window):
             return
         self.yetkili_calistir(["--kanal=" + (kutu.get_active_id() or "kararli")], bitince=self.guncelleme_denetle)
 
-    # ---------------- Yönetici parolası ----------------
-    def parola_sor(self, baslik):
-        """Parolayı sorar ve doğrular. İptal edilirse None döner."""
-        while True:
-            d = Gtk.Dialog(title="Yönetici parolası", transient_for=self, modal=True)
-            d.add_buttons("Vazgeç", Gtk.ResponseType.CANCEL, "Tamam", Gtk.ResponseType.OK)
-            d.set_default_response(Gtk.ResponseType.OK)
-            ic = kenar(d.get_content_area(), 12)
-            ic.set_spacing(8)
-            lbl = Gtk.Label(label=baslik, xalign=0)
-            lbl.set_line_wrap(True)
-            ic.pack_start(lbl, False, False, 0)
-            giris = Gtk.Entry(visibility=False, activates_default=True)
-            giris.set_placeholder_text(ETAP_ADMIN + " parolası")
-            ic.pack_start(giris, False, False, 0)
-            d.show_all()
-            cevap = d.run()
-            parola = giris.get_text()
-            d.destroy()
-            if cevap != Gtk.ResponseType.OK or not parola:
-                return None
-            sonuc = parola_dogrula(parola)
-            if sonuc is False:
-                baslik = "Parola yanlış. Tekrar dene."
-                continue
-            return parola
+    # ---------------- Sıfırla ----------------
+    def sifirla_sayfasi(self):
+        dis, ic = self.sayfa_yap("Sıfırla", "İki seçenek de onay ister. Öğretmen dosyaları silinmez.")
+
+        def satir(baslik, aciklama, etiket, tikla, *siniflar):
+            s = Gtk.Box(spacing=16)
+            m = dikey(3)
+            m.pack_start(yazi(baslik, "baslik", sar=True, genislik=50), False, False, 0)
+            m.pack_start(yazi(aciklama, "alt", sar=True, genislik=62), False, False, 0)
+            s.pack_start(m, True, True, 0)
+            b = dugme(etiket, tikla, *siniflar)
+            b.set_valign(Gtk.Align.CENTER)
+            s.pack_end(b, False, False, 0)
+            return s, b
+
+        s1, self.sifirla_btn = satir("Bu aracın ayarlarını kaldır", self.sifirla_metni(), "Kaldır…", self.sifirla, "tehlike")
+        s2, self.fabrika_btn = satir("İlk açılış ayarlarına döndür", "Yukarıdakine ek olarak görev çubuğu, masaüstü ve görünüm ayarları ilk haline döner. "
+                                     "Tahta yeniden başlayınca uygulanır.", "Döndür…", self.fabrika, "tehlike")
+        ic.pack_start(self.bolum("Seçenekler", [s1, s2]), False, False, 0)
+        return dis
+
+    @staticmethod
+    def sifirla_metni():
+        t = "Tarayıcı ayarları kaldırılır, bilgisayar adı eski haline döner. "
+        if KILIT_VAR:
+            return t + "Otomatik giriş kilitte kaldığı için değişmez."
+        t += "Otomatik giriş kapanır ve tahtaya kurulu araç silinir."
+        return t + (" Tahta artık panelden yönetilemez." if mod_yazisi().endswith("panelden yönetilir") else "")
+
+    # ---------------- İşlem ekranı ----------------
+    def islem_ekrani(self):
+        kaydir = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        k = dikey(16)
+        k.set_property("margin", 32)
+        k.set_halign(Gtk.Align.CENTER)
+        k.set_size_request(680, -1)
+        kaydir.add(k)
+        ust = Gtk.Box(spacing=16)
+        yan = dikey(4)
+        self.i_baslik = yazi("", "islem-baslik", sar=True, genislik=40)
+        self.i_simdi = yazi("", "islem-simdi", sar=True, genislik=60)
+        yan.pack_start(self.i_baslik, False, False, 0)
+        yan.pack_start(self.i_simdi, False, False, 0)
+        ust.pack_start(yan, True, True, 0)
+        self.i_sayac = yazi("", "sayac", valign=Gtk.Align.END)
+        ust.pack_end(self.i_sayac, False, False, 0)
+        k.pack_start(ust, False, False, 0)
+        self.i_cubuk = Gtk.ProgressBar()
+        k.pack_start(self.i_cubuk, False, False, 0)
+        self.i_adimlar = dikey(0, "panel")
+        self.i_adimlar.set_no_show_all(True)
+        k.pack_start(self.i_adimlar, False, False, 0)
+        self.i_uyari = sinif(Gtk.Box(spacing=10), "serit", "uyari")
+        self.i_uyari.pack_start(Simge("uyari", "amber", 22), False, False, 0)
+        self.i_uyari_yazi = yazi("", sar=True, genislik=70)
+        self.i_uyari.pack_start(self.i_uyari_yazi, True, True, 0)
+        self.i_uyari.show_all()
+        self.i_uyari.set_no_show_all(True)
+        self.i_uyari.hide()
+        k.pack_start(self.i_uyari, False, False, 0)
+        self.i_dugmeler = Gtk.Box(spacing=8)
+        self.i_dugmeler.pack_start(dugme("Ana ekrana dön", lambda _: self.sayfa_ac(self.sayfalar.get_visible_child_name()), "ana"), False, False, 0)
+        self.i_dugmeler.pack_start(dugme("Durumu gör", lambda _: self.sayfa_ac("durum")), False, False, 0)
+        self.i_dugmeler.show_all()
+        self.i_dugmeler.set_no_show_all(True)
+        self.i_dugmeler.hide()
+        k.pack_start(self.i_dugmeler, False, False, 0)
+        self.i_ayrinti_btn = sinif(Gtk.Button(label="Ayrıntıları göster", halign=Gtk.Align.START), "duz")
+        self.i_ayrinti_btn.connect("clicked", lambda _: self.ayrinti(not self.i_gunluk.get_visible()))
+        k.pack_start(self.i_ayrinti_btn, False, False, 0)
+        self.i_gunluk = sinif(Gtk.ScrolledWindow(min_content_height=220), "cerceve")
+        self.cikti = sinif(Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=12, right_margin=12,
+                                        top_margin=10, bottom_margin=10), "gunluk")
+        self.i_gunluk.add(self.cikti)
+        self.cikti.show()
+        self.i_gunluk.set_no_show_all(True)
+        k.pack_start(self.i_gunluk, False, False, 0)
+        return kaydir
+
+    def ayrinti(self, acik):
+        self.i_gunluk.set_visible(acik)
+        self.i_ayrinti_btn.set_label("Ayrıntıları gizle" if acik else "Ayrıntıları göster")
+
+    def islem_baslat(self, argumanlar):
+        mod = argumanlar[0].split("=")[0]
+        self.i_kur = mod == "--kur"
+        baslik = {"--kur": "Ayarlar uygulanıyor", "--sifirla": "Ayarlar kaldırılıyor", "--fabrika": "İlk ayarlara dönülüyor",
+                  "--guncelle": "Araç güncelleniyor", "--geri-al": "Önceki sürüme dönülüyor", "--kanal": "Yayın kanalı değişiyor"}.get(mod, "İşlem sürüyor")
+        self.i_baslik.set_text(baslik)
+        self.i_simdi.set_text("Yönetici yetkisi alınıyor…" if os.getuid() else "Başlıyor…")
+        sinif_sec(self.i_simdi, None)
+        sinif_sec(self.i_cubuk, None)
+        self.i_cubuk.set_fraction(0)
+        self.i_sayac.set_text("")
+        self.uyarilar = []
+        self.i_uyari.hide()
+        self.i_dugmeler.hide()
+        self.ayrinti(False)
+        for c in self.i_adimlar.get_children():
+            self.i_adimlar.remove(c)
+        secili = next((a.split("=", 1)[1].split(",") for a in argumanlar if a.startswith("--adimlar=")), []) if self.i_kur else []
+        self.i_plan = []
+        self.i_sira = -1
+        for kimlik, ad in ISLEM_ADIMLARI:
+            if kimlik in secili:
+                s = sinif(Gtk.Box(spacing=12), "adim")
+                simge = Simge("bekle", "girdi")
+                s.pack_start(simge, False, False, 0)
+                s.pack_start(yazi(ad), True, True, 0)
+                s.show_all()
+                self.i_adimlar.pack_start(s, False, False, 0)
+                self.i_plan.append((kimlik, ad, s, simge))
+        self.i_adimlar.set_visible(bool(self.i_plan))
+        self.yigin.set_visible_child_name("islem")
+        self.i_nabiz = GLib.timeout_add(120, self.nabiz)
+
+    def nabiz(self):
+        if not self.calisiyor:
+            return False
+        if self.i_sira < 0:
+            self.i_cubuk.pulse()
+        return True
+
+    def adim_isaretle(self, i, durum):
+        _, _, satir, simge = self.i_plan[i]
+        sinif_sec(satir, durum)
+        simge.ayarla(*{"bitti": ("tamam", "yesil"), "simdi": ("yenile", "dugme"), "hata": ("hata", "kirmizi")}[durum])
+
+    def adim_geldi(self, kimlik):
+        i = next((n for n, p in enumerate(self.i_plan) if p[0] == kimlik), -1)
+        if i <= self.i_sira:
+            return False
+        for n in range(max(self.i_sira, 0), i):
+            self.adim_isaretle(n, "bitti")
+        self.i_sira = i
+        self.adim_isaretle(i, "simdi")
+        self.i_simdi.set_text(self.i_plan[i][1])
+        self.i_sayac.set_text("%d / %d" % (i + 1, len(self.i_plan)))
+        self.i_cubuk.set_fraction((i + 0.5) / len(self.i_plan))
+        return False
 
     def yetkili_calistir(self, argumanlar, bitince=None, gecici=()):
         """Yönetici yetkisi gereken işlemler. Parola pencere açıkken bir kez sorulur, betiğe stdin ile verilir."""
@@ -956,25 +1331,71 @@ class Pencere(Gtk.Window):
         self.parola = None
 
     # ---------------- Ortak ----------------
-    def tema_degistir(self, _):
-        koyu = not self.ayar.get_property("gtk-application-prefer-dark-theme")
+    def tema_uygula(self, koyu):
+        Simge.koyu = koyu
         self.ayar.set_property("gtk-application-prefer-dark-theme", koyu)
-        self.tema_btn.set_label("☀️ Gündüz" if koyu else "🌙 Gece")
+        r = dict(RENK[koyu], dugme_yazi="#8fb4e3" if koyu else "#1d4fc4")
+        self.stil.load_from_data(("".join("@define-color %s %s;\n" % x for x in r.items()) + CSS).encode("utf-8"))
+        self.tema_simge.ad = "gunes" if koyu else "ay"
+        for s in list(Simge.hepsi):
+            s.ciz()
 
-    def soru(self, baslik, metin):
-        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-                              buttons=Gtk.ButtonsType.YES_NO, text=baslik)
-        d.format_secondary_text(metin)
+    def tema_degistir(self, _):
+        self.tema_uygula(not Simge.koyu)
+
+    def pencere(self, baslik, metin, dugmeler, govde=None):
+        """Ortak iletişim penceresi. dugmeler: [(etiket, cevap, sınıf)]; son düğme varsayılandır."""
+        d = Gtk.Dialog(transient_for=self, modal=True, resizable=False, title=baslik)
+        d.set_decorated(False)
+        ic = d.get_content_area()
+        ic.set_property("margin", 24)
+        ic.set_spacing(12)
+        ic.pack_start(yazi(baslik, "pencere-baslik", sar=True, genislik=44), False, False, 0)
+        m = yazi(metin, "pencere-metin", sar=True, genislik=56)
+        ic.pack_start(m, False, False, 0)
+        if govde:
+            ic.pack_start(govde, False, False, 0)
+        alt = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=8)
+        for etiket, cevap, sinif_ in dugmeler:
+            b = dugme(etiket, lambda _, c=cevap: d.response(c), *([sinif_] if sinif_ else []))
+            alt.pack_start(b, False, False, 0)
+        ic.pack_start(alt, False, False, 0)
+        d.show_all()
+        return d, m
+
+    def soru(self, baslik, metin, evet="Devam et", tehlike=False):
+        d, _ = self.pencere(baslik, metin, [("Vazgeç", Gtk.ResponseType.CANCEL, None), (evet, Gtk.ResponseType.OK, "tehlike" if tehlike else "ana")])
         cevap = d.run()
         d.destroy()
-        return cevap == Gtk.ResponseType.YES
+        return cevap == Gtk.ResponseType.OK
 
     def bilgi(self, baslik, metin):
-        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
-                              buttons=Gtk.ButtonsType.OK, text=baslik)
-        d.format_secondary_text(metin)
+        d, _ = self.pencere(baslik, metin, [("Tamam", Gtk.ResponseType.OK, "ana")])
         d.run()
         d.destroy()
+
+    def parola_sor(self, baslik):
+        """Parolayı sorar ve doğrular. İptal edilirse None döner."""
+        giris = Gtk.Entry(visibility=False, placeholder_text=ETAP_ADMIN + " parolası")
+        d, m = self.pencere("Yönetici parolası", baslik, [("Vazgeç", Gtk.ResponseType.CANCEL, None), ("Tamam", Gtk.ResponseType.OK, "ana")], giris)
+        giris.connect("activate", lambda _: d.response(Gtk.ResponseType.OK))
+        giris.grab_focus()
+        try:
+            while True:
+                if d.run() != Gtk.ResponseType.OK or not giris.get_text():
+                    return None
+                parola = giris.get_text()
+                if parola_dogrula(parola) is False:
+                    m.set_text("Parola yanlış. Tekrar deneyin.")
+                    giris.set_text("")
+                    giris.grab_focus()
+                    continue
+                return parola
+        finally:
+            d.destroy()
+
+    def kapanabilir_mi(self, *_):
+        return self.calisiyor and not self.soru("İşlem sürüyor", "Pencere şimdi kapanırsa işin sonucu görünmez ve iş yarıda kalabilir.", "Yine de kapat", True)
 
     def paylas(self, _):
         self.listeleri_kaydet()  # kopya güncel listeleri taşısın
@@ -991,6 +1412,11 @@ class Pencere(Gtk.Window):
         d.destroy()
 
     def yaz(self, metin):
+        m = re.match(r"^@@ADIM ([a-z-]+)\s*$", metin)
+        if m:
+            return self.adim_geldi(m.group(1))
+        if metin.startswith(("[UYARI]", "[HATA]")):
+            self.uyarilar.append(metin.split("]", 1)[1].strip())
         tampon = self.cikti.get_buffer()
         tampon.insert(tampon.get_end_iter(), metin)
         self.cikti.scroll_to_iter(tampon.get_end_iter(), 0, False, 0, 0)
@@ -1007,7 +1433,7 @@ class Pencere(Gtk.Window):
             return
         self.calisiyor = True
         self.dugmeler(False)
-        self.defter.set_current_page(0)
+        self.islem_baslat(argumanlar)
         if temizle:
             self.cikti.get_buffer().set_text("")
 
@@ -1015,7 +1441,7 @@ class Pencere(Gtk.Window):
             try:
                 # Parola komut satırında değil stdin'de gider (ps ile görünmesin)
                 ek = ["--parola-stdin"] if parola else []
-                p = subprocess.Popen(["bash", BETIK, *argumanlar, *ek],
+                p = subprocess.Popen(["bash", BETIK, *argumanlar, "--adim-isaret", *ek],
                                      stdin=subprocess.PIPE if parola else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 if parola:
@@ -1042,16 +1468,31 @@ class Pencere(Gtk.Window):
     def bitti(self, kod, bitince):
         self.calisiyor = False
         self.dugmeler(True)
-        if kod == 0:
-            self.yaz("\n✔ İşlem tamamlandı. Sonucu 'Durum' sekmesinden görebilirsin.\n")
-            if bitince:
-                bitince()
-        else:
-            self.yaz("\n✖ İşlem hata ile bitti (kod %d). Çıktıyı kontrol et.\n" % kod)
+        hal = "hata" if kod else "uyari" if self.uyarilar else "tamam"
+        for n in range(len(self.i_plan)):
+            if not kod or n < self.i_sira:
+                self.adim_isaretle(n, "bitti")
+            elif n == max(self.i_sira, 0):
+                self.adim_isaretle(n, "hata")
+        self.i_baslik.set_text({"tamam": "İşlem tamamlandı", "uyari": "İşlem uyarıyla bitti", "hata": "İşlem tamamlanamadı"}[hal])
+        self.i_simdi.set_text("Hata kodu %d. Ayrıntılar aşağıda." % kod if kod else
+                              "Otomatik giriş ve bilgisayar adı yeniden başlatınca geçerli olur." if self.i_kur and not KILIT_VAR else "Tahta kullanıma hazır.")
+        sinif_sec(self.i_simdi, hal)
+        sinif_sec(self.i_cubuk, hal)
+        self.i_cubuk.set_fraction(1 if not kod else max(0.05, (self.i_sira + 0.5) / max(1, len(self.i_plan))))
+        if self.i_plan and not kod:
+            self.i_sayac.set_text("%d / %d" % (len(self.i_plan), len(self.i_plan)))
+        if self.uyarilar:
+            self.i_uyari_yazi.set_text("\n".join(self.uyarilar[:4]) + ("\n… (%d tane daha)" % (len(self.uyarilar) - 4) if len(self.uyarilar) > 4 else ""))
+            self.i_uyari.show()
+        self.i_dugmeler.show()
+        self.ayrinti(bool(kod))
+        if kod == 0 and bitince:
+            bitince()
         return False
 
     def yeniden_baslat_sor(self):
-        if self.soru("Yeniden başlatılsın mı?", "Değişikliklerin tamamı tahta yeniden başlayınca uygulanır."):
+        if self.soru("Yeniden başlatılsın mı?", "Değişikliklerin tamamı tahta yeniden başlayınca uygulanır.", "Yeniden başlat"):
             subprocess.Popen(["systemctl", "reboot"])
 
     def gecici_dosya(self, icerik):
@@ -1066,7 +1507,7 @@ class Pencere(Gtk.Window):
         if hatali and not self.soru("Hatalı yer imi satırları atlanacak",
                                     "Şu satırlar 'Ad | https://...' biçiminde değil:\n\n" + "\n".join(hatali[:10]) +
                                     "\n\nBunlar olmadan devam edilsin mi?"):
-            self.defter.set_current_page(1)
+            self.sayfa_ac("listeler")
             return
         f_imler = self.gecici_dosya("\n".join(imler))
         f_brans = self.gecici_dosya("\n".join(branslar))
@@ -1101,22 +1542,24 @@ class Pencere(Gtk.Window):
         self.yetkili_calistir(arg, bitince=self.guncelleme_denetle, gecici=(f_imler, f_brans))
 
     def sifirla(self, _):
-        if self.soru("Bu betiğin ayarları kaldırılsın mı?",
-                     "Tarayıcı ayarları kaldırılır. Kilit kurulu değilse otomatik giriş de kapanır. " + KLASOR_ADI + " klasörüne dokunulmaz."):
+        if self.soru("Bu aracın ayarları kaldırılsın mı?",
+                     self.sifirla_metni() + " " + KLASOR_ADI + " klasörüne dokunulmaz.", "Ayarları kaldır", True):
             self.yetkili_calistir(["--sifirla"], bitince=self.guncelleme_denetle)
 
     def fabrika(self, _):
         if self.soru("İlk açılış ayarlarına döndürülsün mü?",
-                     "Bu betiğin ayarları kaldırılır. Ayrıca tahta yeniden başlayınca etapadmin dışındaki "
+                     self.sifirla_metni() + " Ayrıca tahta yeniden başlayınca etapadmin dışındaki "
                      "tüm kullanıcıların görev çubuğu, masaüstü ve görünüm ayarları ilk haline döner.\n\n"
                      "Dosyalar silinmez. Eski ayarlar her kullanıcının ev klasöründe "
-                     ".tahta-yedek-TARİH klasörüne taşınır."):
+                     ".tahta-yedek-TARİH klasörüne taşınır.", "İlk ayarlara döndür", True):
             self.yetkili_calistir(["--fabrika"], bitince=self.yeniden_baslat_sor)
 
 
+GLib.set_prgname("tahta-ayar")
 p = Pencere()
 p.connect("destroy", Gtk.main_quit)
 p.show_all()
+p.sayfa_ac("kurulum")
 Gtk.main()
 PY
 )"
@@ -1623,6 +2066,7 @@ for arg in "$@"; do
     --temizle) MOD="temizle" ;;
     --parola-izi) MOD="parola-izi" ;;
     --asil-yol=*) ASIL_YOL="${arg#*=}" ;;
+    --adim-isaret) TAHTA_ADIM_ISARET=1 ;;  # 2.8.0: arayüzün ilerleme ekranı (ortam değişkeni sudo'dan geçmez)
     --guncellemesiz) GUNCELLE=0 ;;
     --adimlar=*) ADIMLAR="$(printf '%s' "${arg#*=}" | tr ',' ' ')"; ADIMLAR_VERILDI=1 ;;
     --tahta-adi=*) TAHTA_ADI="${arg#*=}" ;;
@@ -1729,6 +2173,7 @@ UZAK_SURUM="$DURUM_DIZIN/uzak-surum"
 # Bu tahtaya özel paketin sürümü (2.6.0)
 UZAK_TAHTA_SURUM="$DURUM_DIZIN/uzak-tahta-surum"
 SON_CEK="$DURUM_DIZIN/son-cek.json"
+PANEL_AD="$DURUM_DIZIN/panel-ad.json"  # 2.8.0: panelde görünen tahta adı
 CEK_SERVIS="/etc/systemd/system/tahta-ayar-cek.service"
 # 2.7.0: zil dinleyici. Panel paket gönderince hemen uygulanır (kilit uygulamasındaki gibi).
 DINLE_SERVIS="/etc/systemd/system/tahta-ayar-dinle.service"
@@ -1899,7 +2344,7 @@ if [ "$MOD" = "cek" ]; then
     fi
     CEK_TUR=$((CEK_TUR+1))
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
-  C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_KAYIT="$KOK$KAYIT_DOSYA" \
+  C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
   C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, time, urllib.request, urllib.error
@@ -1959,7 +2404,8 @@ tahta_belge, tahta_hata = belge_oku(okul + "--" + tahta, 2 if ZIL else 3)
 if tahta_hata:
     gunluk("[UYARI] Tahta paketi okunamadı (%s). Bir sonraki açılışta yeniden denenir." % tahta_hata)
 BEKLEYEN = e["C_SISTEM_BEKLEYEN"]
-if okul_belge is None and tahta_belge is None and (ZIL or not os.path.exists(BEKLEYEN)):
+ad_belge, _ = belge_oku(okul + "--" + tahta + "--ad", 1)
+if okul_belge is None and tahta_belge is None and ad_belge is None and (ZIL or not os.path.exists(BEKLEYEN)):
     gunluk("[BİLGİ] Bu okul için panelde paket yok.")
     sys.exit(0)
 
@@ -2013,6 +2459,30 @@ def denetle(belge, tur, ad):
         bozuk.append(ad + ": bu tahta için değil")
         return None
     return g, alan
+
+# ---- Tahtanın paneldeki adı (2.8.0): betikPaket/<okul>--<tahta>--ad, ayrı imzalı belge ----
+# Yalnız arayüzde gösterilir; bilgisayar adı (hostname) değişmez, ekranda bildirim çıkmaz, panele sonuç yazılmaz.
+# Ayrı belge: ad değişince tahtanın bekleyen ayar paketi ezilmesin.
+def ad_isle(belge):
+    try:
+        zarf = json.loads(((belge.get("fields") or {}).get("zarf") or {}).get("stringValue") or "null")
+        g = zarf["govde"]
+        if not imza_dogru(g, zarf.get("imza", ""), anahtar):
+            raise ValueError("imza tutmadı")
+        ad, zaman = g.get("ad"), g.get("zaman")
+        if g.get("t") != "betik-ad" or g.get("okul") != okul or g.get("tahta") != tahta or not isinstance(zaman, int) \
+                or not isinstance(ad, str) or not 1 <= len(ad.strip()) <= 60 or re.search(r"[\x00-\x1f\x7f]", ad):
+            raise ValueError("bu tahta için değil ya da bozuk")
+    except (ValueError, KeyError, TypeError, AttributeError) as x:
+        gunluk("[UYARI] Tahta adı alınmadı: %s." % x)
+        return
+    eski = oku_json(e["C_PANEL_AD"], {}) or {}
+    if eski.get("okul") == okul and isinstance(eski.get("zaman"), int) and zaman <= eski["zaman"]:
+        return
+    yaz(e["C_PANEL_AD"], json.dumps({"okul": okul, "ad": ad.strip(), "zaman": zaman}, ensure_ascii=False))
+    gunluk("[OK] Paneldeki tahta adı: " + ad.strip())
+if ad_belge:
+    ad_isle(ad_belge)
 
 # ---- Ekranda bildirim (2.7.0): kilitsiz tahtada iş sürerken ortada "güncelleniyor, lütfen bekleyiniz",
 # bitince "iyi dersler" yazar ve kalkar. Açık grafik oturumun kullanıcısıyla küçük bir GTK penceresi çalışır;
@@ -2899,7 +3369,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     # 2.7.0: uzaktan yönetim (açılış servisi, zil dinleyici, okul bilgisi ve sürüm işaretleri)
     systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
-    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$SISTEM_BEKLEYEN" "$KURULUM_YOLU_DOSYA"
+    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$SISTEM_BEKLEYEN" "$KURULUM_YOLU_DOSYA"
     rm -rf /run/tahta-ayar
     systemctl daemon-reload
     echo "[OK] Tahtaya kurulu araç, otomatik güncelleme ve uzaktan yönetim kaldırıldı."

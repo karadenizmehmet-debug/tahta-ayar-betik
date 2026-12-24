@@ -36,7 +36,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.send_response(200); self.end_headers(); self.wfile.write(b); return
             import time; time.sleep(3); return
         kimlik = self.path.split("/betikPaket/")[-1].split("?")[0]
-        y = os.path.join(K, "tahta-paket.json" if "--" in kimlik else "paket.json")
+        y = os.path.join(K, "ad-paket.json" if kimlik.endswith("--ad") else "tahta-paket.json" if "--" in kimlik else "paket.json")
         if "/betikPaket/" not in self.path or not os.path.exists(y):
             self.send_response(404); self.end_headers(); return
         open(os.path.join(K, "okuma"), "a").write("1")
@@ -250,6 +250,26 @@ mkdir -p "$KOK/run/tahta-ayar"; : > "$KOK/run/tahta-ayar/zil"; bash "$KURULU" --
 dogrula "uzun okul kimliğiyle paket uygulanır, sonuç yazılır" '[ "$(oz "$KOK/fs/durum-$UZUN--t-0123456789.json" paket)" = 1 ]'
 echo cek > "$KOK/fs/zil"; TAHTA_TEST_DINLE_TUR=1 bash "$KURULU" --dinle >/dev/null
 dogrula "dinleyici uzun kimlikle doğru adresi bekler" 'grep -q "/tahta-ayar/$UZUN--t-0123456789" "$KOK/fs/zil-yol"'
+
+echo "== 10) Tahtanın paneldeki adı (2.8.0): ayrı imzalı belge =="
+adpaket() { # $1: govde JSON, $2: gizli anahtar
+  (cd "$PANO" && G="$1" K="${2:-$GIZLI}" node --input-type=module -e "
+import { betikAdPaketi } from './src/tahta/betikOkul.js'
+process.stdout.write(JSON.stringify({ fields: { zarf: { stringValue: betikAdPaketi(JSON.parse(process.env.G), process.env.K).zarf } } }))
+") > "$KOK/fs/ad-paket.json"
+}
+AD_D="$KOK/var/lib/tahta-kurulum/panel-ad.json"; D="$KOK/fs/durum-$UZUN--t-0123456789.json"; rm -f "$D" "$KOK/run/tahta-ayar/bildirim.json"
+adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\",\"ad\":\"7-B Şube\",\"zaman\":100}"
+bash "$KURULU" --cek >/dev/null; RC=$?
+dogrula "ad yazıldı, herkes okur" '[ "$RC" -eq 0 ] && [ "$(alan "$AD_D" ad)" = "7-B Şube" ] && [ "$(stat -c %a "$AD_D")" = 644 ]'
+dogrula "ad için panele sonuç yazılmaz, bildirim çıkmaz" '[ ! -f "$D" ] && [ ! -f "$KOK/run/tahta-ayar/bildirim.json" ]'
+adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\",\"ad\":\"8-A\",\"zaman\":200}"
+bash "$KURULU" --cek >/dev/null
+dogrula "yeni ad alınır" '[ "$(alan "$AD_D" ad)" = "8-A" ]'
+adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\",\"ad\":\"ESKİ\",\"zaman\":150}"; bash "$KURULU" --cek >/dev/null
+adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-baska\",\"ad\":\"BAŞKA\",\"zaman\":300}"; bash "$KURULU" --cek >/dev/null
+adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\",\"ad\":\"SAHTE\",\"zaman\":300}" "$BASKA"; bash "$KURULU" --cek >/dev/null
+dogrula "eski tarihli, başka tahtanın ve yanlış imzalı ad alınmaz" '[ "$(alan "$AD_D" ad)" = "8-A" ]'
 
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
