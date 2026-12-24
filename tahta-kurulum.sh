@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.0"
+SURUM="2.8.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1531,10 +1531,9 @@ class Pencere(Gtk.Window):
         if ad:
             arg.append("--tahta-adi=" + ad)
         arg += ["ogretmen", self.anasayfa.get_text().strip() or "https://www.google.com"]
-        if "chrome" in secili and subprocess.run(["pgrep", "-u", "ogretmen", "-x", "chrome|chromium"],
-                                                 capture_output=True).returncode == 0:
+        if "chrome" in secili and subprocess.run(["pgrep", "-x", "chrome|chromium"], capture_output=True).returncode == 0:
             if not self.soru("Chrome kapatılacak",
-                             "ogretmen hesabında Chrome açık. Yer imlerini çubuğa yazmak için Chrome kapatılacak. "
+                             "Chrome açık. Yer imlerini çubuğa yazmak için Chrome bütün hesaplarda kapatılacak. "
                              "Açık sayfalarda kaydedilmemiş bir şey varsa önce kaydet.\n\nDevam edilsin mi?"):
                 for g in (f_imler, f_brans):
                     os.remove(g)
@@ -1735,7 +1734,7 @@ if not profiller:
     if mod != "yaz":
         sys.exit(0)
     # Tarayıcı bu hesapta hiç açılmamış: boş bir profil hazırlanır
-    for yol in (kok, os.path.join(kok, "Default")):
+    for yol in (os.path.dirname(kok), kok, os.path.join(kok, "Default")):
         if not os.path.isdir(yol):
             os.makedirs(yol)
             sahiplen(yol)
@@ -1803,7 +1802,22 @@ if mod == "yaz":
 else:
     print("[OK] Yer imleri çubuktan kaldırıldı: %s" % kok)
 PY
-  [ "$3" = "yaz" ] && chrome_simgeleri "$1" "$ev/$2"
+  # Site simgeleri yalnız asıl kullanıcı için alınır (her site için Chrome açılır, bütün hesaplarda çok uzun sürer)
+  [ "$3" = "yaz" ] && [ "$1" = "$KULLANICI" ] && chrome_simgeleri "$1" "$ev/$2"
+  return 0
+}
+
+# 2.8.1: yer imleri bütün hesaplara yazılır (etapadmin, öğretmenlerin EBA hesapları). Firefox politikası zaten
+# herkes için geçerliydi, Chrome'da yalnız ogretmen'e yazılıyordu. $1 tarayıcı veri klasörü
+chrome_imleri_herkes() {
+  local ad uid ev kabuk
+  chrome_imleri "$KULLANICI" "$1" yaz
+  while IFS=: read -r ad _ uid _ _ ev kabuk; do
+    [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ "$ad" != "$KULLANICI" ] || continue
+    [ -n "$ev" ] && [ "$ev" != "/" ] && [ -d "$ev" ] || continue
+    case "$kabuk" in */nologin|*/false) continue ;; esac
+    chrome_imleri "$ad" "$1" yaz
+  done < <(getent passwd)
 }
 
 # Site simgeleri (favicon) Chrome'a ancak site bir kez açılınca gelir.
@@ -3546,12 +3560,12 @@ if adim chrome; then
 BULUNDU=0
 if [ -d /opt/google/chrome ] || command -v google-chrome >/dev/null 2>&1 || command -v google-chrome-stable >/dev/null 2>&1; then
   chrome_politika_yaz /etc/opt/chrome/policies/managed
-  chrome_imleri "$KULLANICI" .config/google-chrome yaz
+  chrome_imleri_herkes .config/google-chrome
   BULUNDU=1
 fi
 if command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; then
   chrome_politika_yaz /etc/chromium/policies/managed
-  chrome_imleri "$KULLANICI" .config/chromium yaz
+  chrome_imleri_herkes .config/chromium
   BULUNDU=1
 fi
 if [ "$BULUNDU" -eq 0 ]; then
