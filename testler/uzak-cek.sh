@@ -214,6 +214,22 @@ bash "$KURULU" --cek >/dev/null
 dogrula "günlük zil sınırı dolunca Firestore okunmaz" '[ ! -s "$KOK/fs/okuma" ]'
 rm -f "$KOK/run/tahta-ayar/zil-sayac"
 
+echo "== Takılma (2.8.3): simge için açılan tarayıcıdan arkada süreç kalsa da iş biter =="
+# Sahte Chrome arkada, çıkışları açık tutan bir süreç bırakır (gerçek tahtada "Tahta güncelleniyor" 10 dk dönüyordu).
+cat > "$SAHTE/google-chrome-stable" <<'E2'
+#!/bin/bash
+sleep 45 >/dev/null 2>&1 &
+exit 0
+E2
+printf '#!/bin/bash\nwhile [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift\nexec "$@"\n' > "$SAHTE/runuser"
+chmod +x "$SAHTE/google-chrome-stable" "$SAHTE/runuser"
+getent passwd ogretmen >/dev/null || { useradd -m ogretmen && OGRETMEN_ACILDI=1; }
+rm -f "$D"; paket '{"okul":"nimetullah","surum":10,"adimlar":[],"yerImleri":[{"ad":"EBA","url":"https://www.eba.gov.tr"},{"ad":"Youtube","url":"https://www.youtube.com"}],"sistem":false}'
+BAS=$(date +%s); bash "$KURULU" --cek >"$KOK/takilma.txt" 2>&1; SURE=$(( $(date +%s) - BAS ))
+dogrula "yer imleri işi arkada kalan süreci beklemez ($SURE sn)" '[ "$SURE" -lt 30 ] && oz "$D" ozet | grep -q "^yer imleri"'
+[ -n "${OGRETMEN_ACILDI:-}" ] && userdel -r ogretmen 2>/dev/null
+rm -f "$SAHTE/google-chrome-stable" "$SAHTE/runuser"
+
 echo "== 8) Tahta kimliği donanımdan (2.7.0): aynı okul + aynı donanım = aynı kimlik =="
 # "Aracı tahtaya kur"daki uzak.json yazan parça betikten çıkarılıp sahte /sys ile çalıştırılır
 sed -n "/<<'PY2'$/,/^PY2$/p" "$BETIK" | sed '1d;$d' > "$KOK/kimlik.py"

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.2"
+SURUM="2.8.3"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1837,7 +1837,7 @@ chrome_simgeleri() {
   while IFS= read -r satir; do
     url="${satir#*|}"
     [ -n "$url" ] || continue
-    if timeout 40 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
+    if timeout -k 5 40 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
          --headless=new --no-first-run --disable-gpu --user-data-dir="$2" --profile-directory=Default \
          --virtual-time-budget=8000 --screenshot="$gecici/s.png" "$url" >/dev/null 2>&1; then
       n=$((n + 1))
@@ -2617,12 +2617,23 @@ def bildirim(durum, yazi=""):
     except Exception:
         pass
 
+# 2.8.3: çıktı boruya değil dosyaya yazılır ve yalnız betiğin kendisi beklenir. Boruda, arkada kalan bir alt süreç
+# (site simgesi için açılan Chrome) çıkışı açık tutunca iş bitse de süre dolana kadar bekleniyor, ekranda
+# "Tahta güncelleniyor" dönüp duruyordu. Arkada kalanı servis kapanırken systemd kapatır.
 def betik_cagir(*arg, zaman=600):
-    try:
-        r = subprocess.run(["bash", kurulu] + list(arg), capture_output=True, text=True, timeout=zaman)
-        cikti = r.stdout
-    except subprocess.TimeoutExpired:
-        return None
+    with tempfile.TemporaryFile() as f:
+        p = subprocess.Popen(["bash", kurulu] + list(arg), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            p.wait(timeout=zaman)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, 9)
+            except OSError:
+                pass
+            p.wait()
+            return None
+        f.seek(0)
+        cikti = f.read().decode("utf-8", "replace")
     for s in reversed(cikti.strip().splitlines()):
         s = s.strip()
         if s.startswith("{"):
@@ -2776,7 +2787,8 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     else:
         tahta_surum = g["surum"]
     gunluk("== %s %d uygulanıyor (okul %s, tahta %s) ==" % (ad, g["surum"], okul, tahta))
-    bildirim("suruyor", "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
+    yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem"))
+    bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     uygula(g, alan, on)
 
