@@ -4,7 +4,7 @@ Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı (`tahta-kurul
 
 ## Tahtaya elle kurulum
 
-1. `https://karadenizmehmet-debug.github.io/tahta-ayar-betik/indir/tahta-kurulum.sh` dosyasını indir (ya da USB'den kopyala).
+1. `tahta-kurulum.sh` dosyasını bu depodan indir (ya da USB'den kopyala). Kilit-Pano USB paketinde de hazır gelir (panel > Tahtalar > Son sürümü indir).
 2. `bash tahta-kurulum.sh` ile arayüzü aç.
 3. Yetki gereken ilk işlemde `etapadmin` parolası sorulur. Parola hiçbir dosyaya yazılmaz, pencere kapanınca unutulur.
 4. "Aracı tahtaya kur" seçiliyken **Kur**'a bas. Araç `/usr/local/bin/tahta-ayar` olarak kurulur, menüde yalnızca `etapadmin` hesabında görünür.

@@ -17,9 +17,7 @@
   button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--cizgi); background: var(--kart); color: var(--yazi); cursor: pointer; }
   main { max-width: 640px; margin: 24px auto; padding: 0 16px; }
   .kart { background: var(--kart); border: 1px solid var(--cizgi); border-radius: 12px; padding: 20px; }
-  .indir { display: inline-block; margin: 8px 0 4px; padding: 10px 18px; border-radius: 10px; background: var(--vurgu); color: #fff; text-decoration: none; font-weight: 600; }
   code { background: var(--zemin); padding: 2px 6px; border-radius: 6px; }
-  .not { color: var(--soluk); font-size: 14px; }
   footer { text-align: center; color: var(--soluk); font-size: 13px; margin: 24px 0; }
 </style>
 </head>
@@ -34,9 +32,7 @@
 <main>
   <div class="kart">
     <p>Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı.</p>
-    <a class="indir" href="indir/tahta-kurulum.sh" download>Betiği indir</a>
-    <p class="not" id="aciklama"></p>
-    <p>İndirdikten sonra tahtada <code>bash tahta-kurulum.sh</code> ile aç. Yetki gereken işlemde yönetici parolası sorulur, hiçbir yere kaydedilmez.</p>
+    <p>Betik, Kilit-Pano USB kurulum paketinin içinde gelir. Paket panelden indirilir: Tahtalar bölümü, "Son sürümü indir".</p>
   </div>
 </main>
 <footer>© 2026-2027 Mehmet Karadeniz</footer>
@@ -65,13 +61,11 @@
     }
   });
 
-  fetch("surum.json", { cache: "no-store" })
-    .then(r => r.ok ? r.json() : Promise.reject())
-    .then(d => {
-      document.getElementById("surum").textContent = "sürüm " + d.surum;
-      document.getElementById("aciklama").textContent = (d.not ? d.not + " · " : "") + d.tarih;
-    })
-    .catch(() => { document.getElementById("surum").textContent = "henüz yayınlanmadı"; });
+  // Sürüm betiğin kendisinden okunur (ilk 1 KB'daki SURUM satırı).
+  fetch("tahta-kurulum.sh", { cache: "no-store", headers: { Range: "bytes=0-1023" } })
+    .then(r => r.ok ? r.text() : Promise.reject())
+    .then(m => { document.getElementById("surum").textContent = "sürüm " + m.slice(0, 1024).match(/^SURUM="(\d+\.\d+\.\d+)"$/m)[1]; })
+    .catch(() => { document.getElementById("surum").textContent = ""; });
 </script>
 </body>
 </html>
