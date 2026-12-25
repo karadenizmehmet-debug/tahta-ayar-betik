@@ -3526,13 +3526,15 @@ KORUNAN_PAKETLER='^(lightdm|lightdm-.*|eta-.*|pardus-.*|xserver-xorg|xserver-xor
 sistem_guncelle() {
   export DEBIAN_FRONTEND=noninteractive
   local APT_SEC=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=300)
-  local yarim kaldirilacak sayi
+  local yarim kaldirilacak sayi fp t0=$SECONDS t1
   # Yarıda kalmış eski bir kurulum varsa önce onu bitir
   dpkg --configure -a >/dev/null 2>&1 || true
-  if ! apt-get -o DPkg::Lock::Timeout=300 update -qq; then
-    echo "[UYARI] Paket listesi alınamadı (internet yok?). Güncelleme atlandı."
+  # 2.8.4: yanıt vermeyen depo ya da takılan flatpak sunucusu işi süresiz bekletmez (yalnız denetim kesilir, kurulum değil)
+  if ! timeout -k 10 "${TAHTA_TEST_AG_SURE:-300}" apt-get -o DPkg::Lock::Timeout=120 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=1 update -qq; then
+    echo "[UYARI] Paket listesi alınamadı (internet yok ya da depo yanıt vermiyor, $((SECONDS - t0)) sn). Güncelleme atlandı."
     return 0
   fi
+  t1=$SECONDS; echo "[BİLGİ] Paket listesi $((t1 - t0)) sn'de alındı."
   yarim="$(apt-get -s -o Debug::NoLocking=1 full-upgrade 2>/dev/null)"
   sayi="$(printf '%s\n' "$yarim" | grep -c '^Inst ' || true)"
   kaldirilacak="$(printf '%s\n' "$yarim" | awk '/^Remv /{print $2}' | grep -E "$KORUNAN_PAKETLER" || true)"
@@ -3554,10 +3556,19 @@ sistem_guncelle() {
     echo "[OK] Pardus/ETAP güncellemesi bitti."
   fi
   # Mağazadan kurulan flatpak uygulamaları (varsa)
-  if command -v flatpak >/dev/null 2>&1 && [ -n "$(flatpak list --system --app 2>/dev/null)" ]; then
-    echo "[...] Flatpak uygulamaları güncelleniyor..."
-    flatpak update --system -y --noninteractive >/dev/null 2>&1 \
-      && echo "[OK] Flatpak güncel." || echo "[UYARI] Flatpak güncellemesi başarısız."
+  t1=$SECONDS
+  if command -v flatpak >/dev/null 2>&1 && [ -n "$(timeout -k 5 30 flatpak list --system --app 2>/dev/null)" ]; then
+    # Önce yalnız denetlenir: güncelleme yoksa "flatpak update" hiç çalışmaz
+    if ! fp="$(timeout -k 5 "${TAHTA_TEST_AG_SURE:-60}" flatpak remote-ls --system --updates 2>/dev/null)"; then
+      echo "[UYARI] Flatpak sunucusu yanıt vermedi, uygulama güncellemesi atlandı."
+    elif [ -z "$fp" ]; then
+      echo "[OK] Flatpak güncel."
+    else
+      echo "[...] Flatpak uygulamaları güncelleniyor..."
+      timeout -k 30 1800 flatpak update --system -y --noninteractive >/dev/null 2>&1 \
+        && echo "[OK] Flatpak güncellendi." || echo "[UYARI] Flatpak güncellemesi başarısız."
+    fi
+    echo "[BİLGİ] Flatpak $((SECONDS - t1)) sn sürdü."
   fi
   if [ -f /var/run/reboot-required ]; then
     echo "[BİLGİ] Güncellemenin tamamlanması için tahta yeniden başlatılmalı."

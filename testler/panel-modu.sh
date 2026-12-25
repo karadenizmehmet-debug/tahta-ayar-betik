@@ -129,6 +129,25 @@ dogrula "lightdm kaldırılacaksa: full-upgrade yok, upgrade var" '! grep -v " -
 CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=yok bash "$BETIK" --sistem-guncelle --guncellemesiz)"; RC=$?
 dogrula "güncel: tamam, paket_sayisi 0" '[ "$(alan "$CIKTI" sonuc)" = tamam ] && [ "$(alan "$CIKTI" paket_sayisi)" = 0 ]'
 : > "$SAHTE_GUNLUK"
+# 2.8.4: güncelleme yokken kısa sürer; takılan depo ya da flatpak işi bekletmez
+cat > "$SAHTE/flatpak" <<'E2'
+#!/bin/bash
+echo "flatpak $*" >> "$SAHTE_GUNLUK"
+case "$1" in list) echo org.ornek ;; remote-ls) [ "${FP:-}" = var ] && echo org.ornek; [ "${FP:-}" = takili ] && exec sleep 60 ;; esac
+exit 0
+E2
+chmod +x "$SAHTE/flatpak"
+CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=yok bash "$BETIK" --sistem-guncelle)"
+dogrula "flatpak güncellemesi yoksa flatpak update çalışmaz" '! grep -q "^flatpak update" "$SAHTE_GUNLUK" && [ "$(alan "$CIKTI" sonuc)" = tamam ]'
+CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=yok FP=var bash "$BETIK" --sistem-guncelle)"
+dogrula "flatpak güncellemesi varsa kurulur" 'grep -q "^flatpak update" "$SAHTE_GUNLUK"'
+: > "$SAHTE_GUNLUK"
+BAS=$(date +%s); CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=yok FP=takili TAHTA_TEST_AG_SURE=2 bash "$BETIK" --sistem-guncelle)"; SURE=$(( $(date +%s) - BAS ))
+dogrula "flatpak sunucusu yanıt vermezse iş takılmaz ($SURE sn)" '[ "$SURE" -lt 20 ] && ! grep -q "^flatpak update" "$SAHTE_GUNLUK" && [ "$(alan "$CIKTI" sonuc)" = uyari ]'
+sed -i '2i case " $* " in *" update "*) [ "$SENARYO" = takili ] \&\& exec sleep 60 ;; esac' "$SAHTE/apt-get"
+BAS=$(date +%s); CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=takili TAHTA_TEST_AG_SURE=2 bash "$BETIK" --sistem-guncelle)"; SURE=$(( $(date +%s) - BAS ))
+dogrula "Pardus deposu yanıt vermezse iş takılmaz ($SURE sn)" '[ "$SURE" -lt 20 ] && [ "$(alan "$CIKTI" sonuc)" = uyari ]'
+rm -f "$SAHTE/flatpak"; : > "$SAHTE_GUNLUK"
 dogrula "--uygula güncelleme yapmaz" 'CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=normal bash "$BETIK" --uygula --adimlar=saat)"; [ -z "$(alan "$CIKTI" paket_sayisi)" ] && ! grep -q apt-get "$SAHTE_GUNLUK"'
 
 echo
