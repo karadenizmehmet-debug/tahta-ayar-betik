@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.3"
+SURUM="2.8.4"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1823,9 +1823,10 @@ chrome_imleri_herkes() {
 # Site simgeleri (favicon) Chrome'a ancak site bir kez açılınca gelir.
 # Bu yüzden her yer imi görünmez (headless) Chrome ile kullanıcının profilinde bir kez açılır.
 # İnternet yoksa sessizce geçilir, simgeler ilk tıklamada gelir.
+# 2.8.4: her site için yalnız bir kez denenir ($DURUM_DIZIN/simge-denenen); aynı liste yeniden gelince Chrome açılmaz.
 # $1 kullanıcı, $2 tarayıcı veri klasörü
 chrome_simgeleri() {
-  local bin gecici satir url n=0
+  local bin gecici satir url n=0 yeni=0 denenen="$KOK$DURUM_DIZIN/simge-denenen"
   case "$2" in
     */chromium) bin="$(command -v chromium || command -v chromium-browser || true)" ;;
     *) bin="$(command -v google-chrome-stable || command -v google-chrome || true)" ;;
@@ -1837,6 +1838,9 @@ chrome_simgeleri() {
   while IFS= read -r satir; do
     url="${satir#*|}"
     [ -n "$url" ] || continue
+    grep -qxF -- "$2|$url" "$denenen" 2>/dev/null && continue
+    yeni=$((yeni + 1))
+    mkdir -p "$(dirname "$denenen")" && printf '%s\n' "$2|$url" >> "$denenen"
     if timeout -k 5 40 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
          --headless=new --no-first-run --disable-gpu --user-data-dir="$2" --profile-directory=Default \
          --virtual-time-budget=8000 --screenshot="$gecici/s.png" "$url" >/dev/null 2>&1; then
@@ -1844,6 +1848,7 @@ chrome_simgeleri() {
     fi
   done <<< "$YER_IMLERI"
   rm -rf "$gecici"
+  [ "$yeni" -gt 0 ] || return 0
   if [ "$n" -gt 0 ]; then
     echo "[OK] Site simgeleri alındı ($n site)."
   else

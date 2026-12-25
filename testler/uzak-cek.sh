@@ -218,6 +218,7 @@ echo "== Takılma (2.8.3): simge için açılan tarayıcıdan arkada süreç kal
 # Sahte Chrome arkada, çıkışları açık tutan bir süreç bırakır (gerçek tahtada "Tahta güncelleniyor" 10 dk dönüyordu).
 cat > "$SAHTE/google-chrome-stable" <<'E2'
 #!/bin/bash
+echo acildi >> "$TAHTA_TEST_KOK/chrome-acilis"
 sleep 45 >/dev/null 2>&1 &
 exit 0
 E2
@@ -227,6 +228,10 @@ getent passwd ogretmen >/dev/null || { useradd -m ogretmen && OGRETMEN_ACILDI=1;
 rm -f "$D"; paket '{"okul":"nimetullah","surum":10,"adimlar":[],"yerImleri":[{"ad":"EBA","url":"https://www.eba.gov.tr"},{"ad":"Youtube","url":"https://www.youtube.com"}],"sistem":false}'
 BAS=$(date +%s); bash "$KURULU" --cek >"$KOK/takilma.txt" 2>&1; SURE=$(( $(date +%s) - BAS ))
 dogrula "yer imleri işi arkada kalan süreci beklemez ($SURE sn)" '[ "$SURE" -lt 30 ] && oz "$D" ozet | grep -q "^yer imleri"'
+dogrula "yeni sitelerin simgesi için Chrome 2 kez açıldı" '[ "$(grep -c . "$KOK/chrome-acilis")" = 2 ]'
+rm -f "$D"; paket '{"okul":"nimetullah","surum":11,"adimlar":[],"yerImleri":[{"ad":"EBA","url":"https://www.eba.gov.tr"},{"ad":"Youtube","url":"https://www.youtube.com"}],"sistem":false}'
+bash "$KURULU" --cek >/dev/null 2>&1
+dogrula "aynı liste yeniden gelince Chrome açılmaz" '[ "$(grep -c . "$KOK/chrome-acilis")" = 2 ] && [ "$(oz "$D" sonuc)" != hata ] && [ "$(oz "$D" paket)" = 11 ]'
 [ -n "${OGRETMEN_ACILDI:-}" ] && userdel -r ogretmen 2>/dev/null
 rm -f "$SAHTE/google-chrome-stable" "$SAHTE/runuser"
 
