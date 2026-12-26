@@ -2,46 +2,69 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#eef1f5" id="temaRenk">
 <meta name="author" content="Mehmet Karadeniz, 2026-2027">
 <title>Tahta Ayar</title>
 <style>
-  :root { --zemin: #f6f7f9; --kart: #fff; --yazi: #1d2330; --soluk: #667085; --vurgu: #2563eb; --cizgi: #e3e6ea; }
-  html.gece { --zemin: #12151b; --kart: #1b2029; --yazi: #e7eaf0; --soluk: #98a2b3; --vurgu: #60a5fa; --cizgi: #2a313c; }
+  :root { --zemin: #eef1f5; --kart: #fff; --yazi: #14202e; --soluk: #5b6878; --vurgu: #0b5cad; --dugme: #dfe5ec; --ust: #123a5e; }
+  html.gece { --zemin: #0b1016; --kart: #161e28; --yazi: #eef3f8; --soluk: #9aa8b8; --vurgu: #7db8f2; --dugme: #232e3b; --ust: #1c3044; }
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, sans-serif; background: var(--zemin); color: var(--yazi); }
-  header { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--cizgi); background: var(--kart); }
-  header h1 { font-size: 18px; margin: 0; }
-  header .surum { color: var(--soluk); font-size: 13px; }
+  body { margin: 0; min-height: 100vh; font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, Roboto, "Segoe UI", system-ui, sans-serif; background: var(--zemin); color: var(--yazi); -webkit-font-smoothing: antialiased; }
+  .ic { max-width: 620px; margin: 0 auto; padding: 0 18px; }
+  header { display: flex; align-items: center; gap: 8px; padding-top: calc(16px + env(safe-area-inset-top)) !important; }
+  header h1 { font-size: 30px; line-height: 1.1; letter-spacing: -.9px; margin: 0; white-space: nowrap; }
+  header .surum { align-self: flex-end; color: var(--soluk); font-size: 13px; padding-bottom: 3px; }
   header .bosluk { flex: 1; }
-  button { font: inherit; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--cizgi); background: var(--kart); color: var(--yazi); cursor: pointer; }
-  main { max-width: 640px; margin: 24px auto; padding: 0 16px; }
-  .kart { background: var(--kart); border: 1px solid var(--cizgi); border-radius: 12px; padding: 20px; }
-  code { background: var(--zemin); padding: 2px 6px; border-radius: 6px; }
-  footer { text-align: center; color: var(--soluk); font-size: 13px; margin: 24px 0; }
+  header button { width: 40px; height: 40px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--dugme); color: var(--vurgu); cursor: pointer; }
+  header button:active { transform: scale(.95); }
+  header button svg { width: 19px; height: 19px; }
+  :focus-visible { outline: 3px solid var(--vurgu); outline-offset: 2px; }
+  .acik { color: var(--soluk); margin: 8px 0 22px; }
+  /* Akıllı tahta çizimi: sayfanın neyi ayarladığını gösterir */
+  .tahta { display: block; width: 100%; height: auto; border-radius: 24px; background: var(--ust); }
+  h2 { font-size: 21px; letter-spacing: -.4px; margin: 28px 0 10px; }
+  ol { list-style: none; margin: 0; padding: 4px 18px; background: var(--kart); border-radius: 22px; counter-reset: a; }
+  li { counter-increment: a; position: relative; padding: 15px 0 15px 44px; }
+  li + li { border-top: 1px solid var(--dugme); }
+  li::before { content: counter(a); position: absolute; left: 0; top: 13px; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 15px; background: var(--dugme); color: var(--vurgu); }
+  footer { text-align: center; color: var(--soluk); font-size: 13px; padding: 28px 18px calc(28px + env(safe-area-inset-bottom)) !important; }
 </style>
 </head>
 <body>
-<header>
+<header class="ic">
   <h1>Tahta Ayar</h1>
-  <span class="surum" id="surum">sürüm …</span>
+  <span class="surum" id="surum"></span>
   <span class="bosluk"></span>
-  <button id="tema" type="button">🌙 Gece</button>
-  <button id="paylas" type="button">📤 Paylaş</button>
+  <button id="tema" type="button"></button>
+  <button id="paylas" type="button" title="Paylaş" aria-label="Paylaş"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/></svg></button>
 </header>
-<main>
-  <div class="kart">
-    <p>Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı.</p>
-    <p>Betik, Kilit-Pano USB kurulum paketinin içinde gelir. Paket panelden indirilir: Tahtalar bölümü, "Son sürümü indir".</p>
-  </div>
+<main class="ic">
+  <p class="acik">Pardus / ETAP akıllı tahtalar için kurulum sonrası ayar aracı.</p>
+  <svg class="tahta" viewBox="0 0 620 250" aria-hidden="true">
+    <rect x="130" y="34" width="360" height="172" rx="14" fill="#0a1826"/><rect x="142" y="46" width="336" height="148" rx="6" fill="#e9f1f8"/>
+    <rect x="142" y="46" width="336" height="22" fill="#c5d6e6"/><circle cx="156" cy="57" r="4" fill="#0b5cad"/><rect x="170" y="52" width="150" height="10" rx="5" fill="#fff"/>
+    <rect x="166" y="92" width="34" height="20" rx="10" fill="#1d8a55"/><circle cx="190" cy="102" r="7" fill="#fff"/><rect x="214" y="97" width="160" height="10" rx="5" fill="#8fa6bb"/>
+    <rect x="166" y="124" width="34" height="20" rx="10" fill="#1d8a55"/><circle cx="190" cy="134" r="7" fill="#fff"/><rect x="214" y="129" width="118" height="10" rx="5" fill="#8fa6bb"/>
+    <rect x="166" y="156" width="34" height="20" rx="10" fill="#a9b9c8"/><circle cx="176" cy="166" r="7" fill="#fff"/><rect x="214" y="161" width="190" height="10" rx="5" fill="#8fa6bb"/>
+    <rect x="296" y="206" width="28" height="22" fill="#0a1826"/><rect x="240" y="226" width="140" height="8" rx="4" fill="#0a1826"/>
+  </svg>
+  <h2>Nereden indirilir?</h2>
+  <ol>
+    <li>Dijital Pano panelinde <b>Tahtalar</b> bölümünü aç.</li>
+    <li><b>Son sürümü indir</b> düğmesine bas. Betik, Kilit-Pano USB kurulum paketinin içinde gelir.</li>
+  </ol>
 </main>
-<footer>© 2026-2027 Mehmet Karadeniz</footer>
+<footer class="ic">© 2026-2027 Mehmet Karadeniz</footer>
 <script>
   const kok = document.documentElement;
   const temaBtn = document.getElementById("tema");
   function temaUygula(gece) {
     kok.classList.toggle("gece", gece);
-    temaBtn.textContent = gece ? "☀️ Gündüz" : "🌙 Gece";
+    temaBtn.innerHTML = gece ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>';
+    temaBtn.title = gece ? "Gündüz moduna geç" : "Gece moduna geç";
+    temaBtn.setAttribute("aria-label", temaBtn.title);
+    document.getElementById("temaRenk").content = gece ? "#0b1016" : "#eef1f5";
   }
   let gece = false;
   try { gece = localStorage.getItem("tema") === "gece"; } catch (e) {}
@@ -64,7 +87,7 @@
   // Sürüm betiğin kendisinden okunur (ilk 1 KB'daki SURUM satırı).
   fetch("tahta-kurulum.sh", { cache: "no-store", headers: { Range: "bytes=0-1023" } })
     .then(r => r.ok ? r.text() : Promise.reject())
-    .then(m => { document.getElementById("surum").textContent = "sürüm " + m.slice(0, 1024).match(/^SURUM="(\d+\.\d+\.\d+)"$/m)[1]; })
+    .then(m => { document.getElementById("surum").textContent = "v" + m.slice(0, 1024).match(/^SURUM="(\d+\.\d+\.\d+)"$/m)[1]; })
     .catch(() => { document.getElementById("surum").textContent = ""; });
 </script>
 </body>
