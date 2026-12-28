@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.4"
+SURUM="2.8.5"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1638,8 +1638,11 @@ parola_izli_dosyalar() {
 }
 
 # Eski sürümlerin bıraktığı parola izlerini siler. Çıktı: silinen/düzeltilen dosyalar.
+# 2.8.5: bütün evleri ve takılı USB'leri dosya dosya taramak uzun sürüyor, saat eşitleme gibi küçük bir iş de bunu
+# bekliyordu. "parola_temizle panel": tarama bu tahtada bir kez sorunsuz bittiyse ($DURUM_DIZIN/parola-tarandi)
+# atlanır; kurulu araç, yedekler ve geçici dosyalar yine temizlenir. USB kurulumu, sıfırlama ve --temizle hep tarar.
 parola_temizle() {
-  local f n=0 kurulu yedek
+  local f n=0 kaldi=0 kurulu yedek
   kurulu="$KOK$KURULU_YOL"
   # Eski arayüz parolayı yeniden kaydedebilir: kurulu araç eskiyse bu sürümle değiştirilir
   if [ -f "$kurulu" ] && [ "$(readlink -f "$0")" != "$(readlink -f "$kurulu")" ]; then
@@ -1675,6 +1678,7 @@ parola_temizle() {
     [ "$(readlink -f "$f")" = "$(readlink -f "$0")" ] && continue  # şu an çalışan kopya
     rm -f "$f" && echo "[OK] Geçici dosya silindi: ${f#"$KOK"}"
   done
+  if [ "${1:-}" = "panel" ] && [ -f "$KOK$DURUM_DIZIN/parola-tarandi" ]; then return 0; fi
   # Kalan her dosyada parola satırı boşaltılır (USB'ye ya da eve kopyalanmış betikler)
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -1682,10 +1686,13 @@ parola_temizle() {
       n=$((n + 1))
       echo "[OK] Parola satırı silindi: ${f#"$KOK"}"
     else
+      kaldi=1
       echo "[UYARI] Düzeltilemedi: ${f#"$KOK"}"
     fi
   done < <(parola_izli_dosyalar)
-  if [ -z "$(parola_izli_dosyalar)" ]; then
+  # Hiç iz bulunmadıysa ikinci kez taranmaz
+  if { [ "$n" -eq 0 ] && [ "$kaldi" -eq 0 ]; } || [ -z "$(parola_izli_dosyalar)" ]; then
+    mkdir -p "$KOK$DURUM_DIZIN" 2>/dev/null && touch "$KOK$DURUM_DIZIN/parola-tarandi" 2>/dev/null
     echo "[OK] Parola izi temizliği bitti ($n dosya düzeltildi)."
     return 0
   fi
@@ -3983,7 +3990,7 @@ else
 fi
 
 # ---------- Eski sürümlerden kalan parola izleri ----------
-parola_temizle
+if [ "$PANEL" -eq 1 ]; then parola_temizle panel; else parola_temizle; fi
 
 # ---------- Bitti ----------
 echo

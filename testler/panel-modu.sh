@@ -150,6 +150,26 @@ dogrula "Pardus deposu yanıt vermezse iş takılmaz ($SURE sn)" '[ "$SURE" -lt 
 rm -f "$SAHTE/flatpak"; : > "$SAHTE_GUNLUK"
 dogrula "--uygula güncelleme yapmaz" 'CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=normal bash "$BETIK" --uygula --adimlar=saat)"; [ -z "$(alan "$CIKTI" paket_sayisi)" ] && ! grep -q apt-get "$SAHTE_GUNLUK"'
 
+echo "== Parola taraması: panel işlerinde yalnız bir kez (2.8.5) =="
+mkdir -p "$KOK/home/ogretmen" "$KOK/tmp"; rm -f "$KOK/var/lib/tahta-kurulum/parola-tarandi"
+cat > "$SAHTE/find" <<'E3'
+#!/bin/bash
+case "$1" in */home) echo tarama >> "$SAHTE_GUNLUK" ;; esac
+exec /usr/bin/find "$@"
+E3
+chmod +x "$SAHTE/find"
+tarama() { grep -c '^tarama' "$SAHTE_GUNLUK"; }
+: > "$SAHTE_GUNLUK"; PATH="$SAHTE:$PATH" bash "$BETIK" --uygula --adimlar=saat >/dev/null
+dogrula "ilk iş evleri bir kez tarar" '[ "$(tarama)" = 1 ]'
+: > "$SAHTE_GUNLUK"; printf x > "$KOK/tmp/tahta-p-eski"
+CIKTI="$(PATH="$SAHTE:$PATH" bash "$BETIK" --uygula --adimlar=saat)"
+dogrula "sonraki iş evleri taramaz" '[ "$(tarama)" = 0 ] && tek_satir_json "$CIKTI"'
+dogrula "geçici parola dosyası yine silinir" '[ ! -e "$KOK/tmp/tahta-p-eski" ]'
+printf "#!/bin/bash\nETAP_PAROLA_KAYIT='YWJj'\n" > "$KOK/home/ogretmen/eski.sh"
+: > "$SAHTE_GUNLUK"; PATH="$SAHTE:$PATH" bash "$BETIK" --temizle >/dev/null
+dogrula "elle temizlik her zaman tarar, bulunca yeniden denetler" '[ "$(tarama)" = 2 ] && ! grep -q YWJj "$KOK/home/ogretmen/eski.sh"'
+rm -f "$SAHTE/find"
+
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
 [ "$KALDI" -eq 0 ]
