@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.9.1"
+SURUM="2.9.2"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -3097,8 +3097,10 @@ PY
         "wol "*) uzak_wol "${cevap#wol }" ;;
       esac
       sleep 1
-    elif [ $k -ne 28 ]; then
-      sleep "$bekle"; bekle=$((bekle * 2)); [ $bekle -gt 120 ] && bekle=120
+    elif [ $k -eq 28 ]; then
+      bekle=5   # 50 sn sessizlik olağandır: bağlantı sağlam (2.9.2; önce sıfırlanmıyordu, tahta 2 dk'ya kadar sağır kalıyordu)
+    else
+      sleep "$bekle"; bekle=$((bekle * 2)); [ $bekle -gt 30 ] && bekle=30
     fi
     if [ -n "${TAHTA_TEST_DINLE_TUR:-}" ]; then tur=$((tur + 1)); [ $tur -ge "$TAHTA_TEST_DINLE_TUR" ] && exit 0; fi
   done
