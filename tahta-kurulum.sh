@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.5"
+SURUM="2.8.6"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1831,8 +1831,10 @@ chrome_imleri_herkes() {
 # Bu yüzden her yer imi görünmez (headless) Chrome ile kullanıcının profilinde bir kez açılır.
 # İnternet yoksa sessizce geçilir, simgeler ilk tıklamada gelir.
 # 2.8.4: her site için yalnız bir kez denenir ($DURUM_DIZIN/simge-denenen); aynı liste yeniden gelince Chrome açılmaz.
+# 2.8.6: site başına en çok 15 sn, hepsi için en çok 45 sn. Süreye sığmayan siteler denenmiş sayılmaz, sonraki işte alınır.
 # $1 kullanıcı, $2 tarayıcı veri klasörü
 chrome_simgeleri() {
+  local bas=$SECONDS kalan=0 azami="${TAHTA_TEST_SIMGE_SURE:-45}"
   local bin gecici satir url n=0 yeni=0 denenen="$KOK$DURUM_DIZIN/simge-denenen"
   case "$2" in
     */chromium) bin="$(command -v chromium || command -v chromium-browser || true)" ;;
@@ -1846,15 +1848,17 @@ chrome_simgeleri() {
     url="${satir#*|}"
     [ -n "$url" ] || continue
     grep -qxF -- "$2|$url" "$denenen" 2>/dev/null && continue
+    if [ $((SECONDS - bas)) -ge "$azami" ]; then kalan=$((kalan + 1)); continue; fi
     yeni=$((yeni + 1))
     mkdir -p "$(dirname "$denenen")" && printf '%s\n' "$2|$url" >> "$denenen"
-    if timeout -k 5 40 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
+    if timeout -k 2 15 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
          --headless=new --no-first-run --disable-gpu --user-data-dir="$2" --profile-directory=Default \
          --virtual-time-budget=8000 --screenshot="$gecici/s.png" "$url" >/dev/null 2>&1; then
       n=$((n + 1))
     fi
   done <<< "$YER_IMLERI"
   rm -rf "$gecici"
+  [ "$kalan" -gt 0 ] && echo "[BİLGİ] $kalan sitenin simgesi sonraki işe kaldı (süre doldu); site açılınca da gelir."
   [ "$yeni" -gt 0 ] || return 0
   if [ "$n" -gt 0 ]; then
     echo "[OK] Site simgeleri alındı ($n site)."
@@ -3536,9 +3540,19 @@ sistem_guncelle() {
   local yarim kaldirilacak sayi fp t0=$SECONDS t1
   # Yarıda kalmış eski bir kurulum varsa önce onu bitir
   dpkg --configure -a >/dev/null 2>&1 || true
+  # 2.8.6: Flatpak denetimi Pardus paket listesiyle aynı anda yapılır, süreler toplanmaz
+  local fp_dosya fp_is=""
+  fp_dosya="$(mktemp)"
+  if command -v flatpak >/dev/null 2>&1; then
+    ( [ -n "$(timeout -k 5 30 flatpak list --system --app 2>/dev/null)" ] || exit 3
+      timeout -k 5 "${TAHTA_TEST_AG_SURE:-60}" flatpak remote-ls --system --updates >"$fp_dosya" 2>/dev/null || exit 4 ) &
+    fp_is=$!
+  fi
   # 2.8.4: yanıt vermeyen depo ya da takılan flatpak sunucusu işi süresiz bekletmez (yalnız denetim kesilir, kurulum değil)
   if ! timeout -k 10 "${TAHTA_TEST_AG_SURE:-300}" apt-get -o DPkg::Lock::Timeout=120 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=1 update -qq; then
     echo "[UYARI] Paket listesi alınamadı (internet yok ya da depo yanıt vermiyor, $((SECONDS - t0)) sn). Güncelleme atlandı."
+    [ -n "$fp_is" ] && { kill "$fp_is" 2>/dev/null; wait "$fp_is" 2>/dev/null; }
+    rm -f "$fp_dosya"
     return 0
   fi
   t1=$SECONDS; echo "[BİLGİ] Paket listesi $((t1 - t0)) sn'de alındı."
@@ -3564,9 +3578,12 @@ sistem_guncelle() {
   fi
   # Mağazadan kurulan flatpak uygulamaları (varsa)
   t1=$SECONDS
-  if command -v flatpak >/dev/null 2>&1 && [ -n "$(timeout -k 5 30 flatpak list --system --app 2>/dev/null)" ]; then
+  local fp_kod=3
+  if [ -n "$fp_is" ]; then wait "$fp_is"; fp_kod=$?; fi
+  fp="$(cat "$fp_dosya" 2>/dev/null)"; rm -f "$fp_dosya"
+  if [ "$fp_kod" -ne 3 ]; then   # 3: mağazadan kurulu uygulama yok
     # Önce yalnız denetlenir: güncelleme yoksa "flatpak update" hiç çalışmaz
-    if ! fp="$(timeout -k 5 "${TAHTA_TEST_AG_SURE:-60}" flatpak remote-ls --system --updates 2>/dev/null)"; then
+    if [ "$fp_kod" -ne 0 ]; then
       echo "[UYARI] Flatpak sunucusu yanıt vermedi, uygulama güncellemesi atlandı."
     elif [ -z "$fp" ]; then
       echo "[OK] Flatpak güncel."

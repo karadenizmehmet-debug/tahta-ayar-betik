@@ -147,6 +147,11 @@ dogrula "flatpak sunucusu yanıt vermezse iş takılmaz ($SURE sn)" '[ "$SURE" -
 sed -i '2i case " $* " in *" update "*) [ "$SENARYO" = takili ] \&\& exec sleep 60 ;; esac' "$SAHTE/apt-get"
 BAS=$(date +%s); CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=takili TAHTA_TEST_AG_SURE=2 bash "$BETIK" --sistem-guncelle)"; SURE=$(( $(date +%s) - BAS ))
 dogrula "Pardus deposu yanıt vermezse iş takılmaz ($SURE sn)" '[ "$SURE" -lt 20 ] && [ "$(alan "$CIKTI" sonuc)" = uyari ]'
+cp "$SAHTE/apt-get" "$KOK/apt-eski"
+sed -i '2i case " $* " in *" update "*) sleep 3 ;; esac' "$SAHTE/apt-get"; sed -i '2i [ "$1" = remote-ls ] && sleep 3' "$SAHTE/flatpak"
+BAS=$(date +%s%N); CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=yok bash "$BETIK" --sistem-guncelle)"; SURE=$(( ($(date +%s%N) - BAS) / 1000000 ))
+dogrula "Pardus ve Flatpak denetimi aynı anda ($SURE ms, 2.8.6)" '[ "$SURE" -lt 5000 ] && [ "$(alan "$CIKTI" sonuc)" = tamam ]'
+cp "$KOK/apt-eski" "$SAHTE/apt-get"
 rm -f "$SAHTE/flatpak"; : > "$SAHTE_GUNLUK"
 dogrula "--uygula güncelleme yapmaz" 'CIKTI="$(PATH="$SAHTE:$PATH" SENARYO=normal bash "$BETIK" --uygula --adimlar=saat)"; [ -z "$(alan "$CIKTI" paket_sayisi)" ] && ! grep -q apt-get "$SAHTE_GUNLUK"'
 

@@ -232,6 +232,13 @@ dogrula "yeni sitelerin simgesi için Chrome 2 kez açıldı" '[ "$(grep -c . "$
 rm -f "$D"; paket '{"okul":"nimetullah","surum":11,"adimlar":[],"yerImleri":[{"ad":"EBA","url":"https://www.eba.gov.tr"},{"ad":"Youtube","url":"https://www.youtube.com"}],"sistem":false}'
 bash "$KURULU" --cek >/dev/null 2>&1
 dogrula "aynı liste yeniden gelince Chrome açılmaz" '[ "$(grep -c . "$KOK/chrome-acilis")" = 2 ] && [ "$(oz "$D" sonuc)" != hata ] && [ "$(oz "$D" paket)" = 11 ]'
+printf '#!/bin/bash\necho x >> "%s/chrome-acilis"\nsleep 2\n' "$KOK" > "$SAHTE/google-chrome-stable"; chmod +x "$SAHTE/google-chrome-stable"
+: > "$KOK/chrome-acilis"
+UCSITE='[{"ad":"S1","url":"https://s1.example"},{"ad":"S2","url":"https://s2.example"},{"ad":"S3","url":"https://s3.example"}]'
+TAHTA_TEST_SIMGE_SURE=1 bash "$BETIK" --yer-imleri="$UCSITE" >/dev/null 2>&1
+dogrula "simge süresi dolunca kalan siteler açılmaz (2.8.6)" '[ "$(grep -c . "$KOK/chrome-acilis")" = 1 ]'
+bash "$BETIK" --yer-imleri="$UCSITE" >/dev/null 2>&1
+dogrula "kalan siteler sonraki işte alınır (2.8.6)" '[ "$(grep -c . "$KOK/chrome-acilis")" = 3 ]'
 [ -n "${OGRETMEN_ACILDI:-}" ] && userdel -r ogretmen 2>/dev/null
 rm -f "$SAHTE/google-chrome-stable" "$SAHTE/runuser"
 
