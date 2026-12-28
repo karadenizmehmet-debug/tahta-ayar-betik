@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.8.6"
+SURUM="2.9.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -36,6 +36,7 @@ SURUM="2.8.6"
 #   tahta-ayar --dinle                           -> 2.7.0: panelin "zilini" bekler (tahta-ayar-dinle.service). Panel paketi
 #                                                   gönderince yedek hattan (ppng.io) "cek" gelir; tahta hemen --cek çalıştırır.
 #                                                   Zil yalnız tetikler, güvenlik imzalı Firestore paketindedir.
+#                                                   2.9.0: uzaktan başlatma (Wake-on-LAN) ayarı ve imzalı "wol" zili de burada.
 #   tahta-ayar --servis-esitle                   -> 2.7.0: uzaktan yönetim servislerini düzeltir (betik yenilenince)
 #   tahta-ayar --sistem-guncelle                 -> yalnız Pardus/ETAP güncellemesi (2.4.0); JSON'da
 #                                                   paket_sayisi ve yeniden_baslat alanları
@@ -2872,6 +2873,162 @@ PY
   exit $CEK_KOD
 fi
 
+# ---------- Uzaktan başlatma: Wake-on-LAN (2.9.0) ----------
+# Dinleyici açılışta kablolu kartı, tahta kapalıyken uyandırma paketini dinleyecek biçimde ayarlar (NetworkManager kaydıyla).
+# Panelin imzalı "wol" zilinde bu tahtanın MAC/ağ bilgisini tek kullanımlık yanıt kutusuna yazar; listede MAC varsa aynı
+# ağdaki kapalı tahtalara uyandırma paketi yollar. Firestore kullanılmaz. BIOS'taki "PME ile uyan" buradan görülmez.
+# $1: zil gövdesindeki imzalı zarf (boşsa yalnız kart ayarlanır). Çıkış 0: ayar kalıcı yazıldı ya da kart desteklemiyor.
+uzak_wol() {
+  W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
+import array, base64, fcntl, ipaddress, json, os, re, socket, struct, subprocess, sys, tempfile, time
+e = os.environ
+KOK = e["W_KOK"]
+MAC = re.compile(r"[0-9a-f][02468ace](:[0-9a-f]{2}){5}")
+def oku(y):
+    try:
+        with open(y, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+def calistir(*k):
+    try:
+        r = subprocess.run(k, capture_output=True, text=True, timeout=15, env={**e, "LC_ALL": "C"})
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+# Gerçek kablolu kart (sanal ve Wi-Fi değil); kablosu takılı olan öne geçer.
+def kart_bul():
+    d, l = KOK + "/sys/class/net", []
+    try:
+        adlar = sorted(os.listdir(d))
+    except OSError:
+        return None
+    for a in adlar:
+        p = os.path.join(d, a)
+        mac = oku(p + "/address").lower()
+        if os.path.exists(p + "/device") and not os.path.exists(p + "/wireless") and oku(p + "/type") == "1" \
+                and MAC.fullmatch(mac) and mac != "00:00:00:00:00:00":
+            l.append((oku(p + "/carrier") != "1", a, mac))
+    return min(l)[1:] if l else None
+
+# ethtool paketi gerekmez: aynı çekirdek çağrısı (SIOCETHTOOL; GWOL=5, SWOL=6, WAKE_MAGIC=32)
+def karti_ac(ad):
+    if KOK:
+        return "acik"
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        def cagir(komut, ayar=0):
+            b = array.array("B", struct.pack("III6s2x", komut, 0, ayar, b""))
+            fcntl.ioctl(s, 0x8946, struct.pack("16sP16x", ad.encode(), b.buffer_info()[0]))
+            return struct.unpack("III6s2x", b.tobytes())
+        destek, acik = cagir(5)[1:3]
+        if not destek & 32:
+            return "destek-yok"
+        if not acik & 32:
+            cagir(6, acik | 32)
+        return "acik" if cagir(5)[2] & 32 else "hata"
+    except OSError as x:
+        return "destek-yok" if x.errno == 95 else "hata"
+
+kart = kart_bul()
+wol, kalici, ag = None, False, None
+if kart:
+    wol = karti_ac(kart[0])
+    kalici = wol == "destek-yok"
+    if not kalici:
+        u = calistir("nmcli", "-g", "GENERAL.CON-UUID", "device", "show", kart[0])
+        if re.fullmatch(r"[0-9a-f-]{36}", u):
+            alan = "802-3-ethernet.wake-on-lan"
+            if calistir("nmcli", "-g", alan, "connection", "show", u) != "magic":
+                calistir("nmcli", "connection", "modify", u, alan, "magic")
+            kalici = calistir("nmcli", "-g", alan, "connection", "show", u) == "magic"
+    m = re.search(r"\binet (\d+\.\d+\.\d+\.\d+/\d+)", calistir("ip", "-4", "-o", "addr", "show", "dev", kart[0], "scope", "global"))
+    if m:
+        ag = ipaddress.ip_interface(m.group(1))
+if not e["W_ZARF"]:
+    sys.exit(0 if kalici else 1)
+
+# ---- Panelin imzalı isteği ----
+def kanonik(v):
+    if isinstance(v, list):
+        return "[" + ",".join(kanonik(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + kanonik(v[k]) for k in sorted(v)) + "}"
+    return json.dumps(v, ensure_ascii=False)
+def imza_dogru(govde, imza_b64, acik_b64):
+    try:
+        acik, imza = base64.b64decode(acik_b64), base64.b64decode(imza_b64)
+    except (ValueError, TypeError):
+        return False
+    if len(acik) != 32 or len(imza) != 64:
+        return False
+    with tempfile.TemporaryDirectory() as d:
+        pem, m, s = (os.path.join(d, x) for x in "ams")
+        with open(pem, "w") as f:
+            f.write("-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(bytes.fromhex("302a300506032b6570032100") + acik).decode() + "\n-----END PUBLIC KEY-----\n")
+        with open(m, "wb") as f:
+            f.write(kanonik(govde).encode("utf-8"))
+        with open(s, "wb") as f:
+            f.write(imza)
+        return subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pem, "-rawin", "-in", m, "-sigfile", s], capture_output=True).returncode == 0
+def red(s):
+    print("[UYARI] Uzaktan başlatma isteği reddedildi: " + s)
+    sys.exit(1)
+try:
+    ayar = json.loads(oku(e["W_AYAR"]))
+    zarf = json.loads(e["W_ZARF"])
+    g = zarf["govde"]
+    if not isinstance(g, dict) or not imza_dogru(g, zarf["imza"], ayar["anahtar"]):
+        red("imza tutmadı")
+    if g.get("t") != "betik-wol" or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
+        red("bu tahta için değil")
+    macler, yanit, zaman = g.get("macler"), g.get("yanit"), g.get("zaman")
+    if not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
+            or not isinstance(macler, list) or len(macler) > 40 or not all(isinstance(m, str) and MAC.fullmatch(m) and m != "00:00:00:00:00:00" for m in macler):
+        red("bozuk istek")
+except (ValueError, KeyError, TypeError):
+    red("bozuk istek")
+# Tekrar oynatma: aynı istek bir kez; en son istekten 10 dakikadan eski olan alınmaz (panel cihazlarının saati az kayabilir).
+try:
+    gorulen = [x for x in json.loads(oku(e["W_GORULEN"]) or "[]") if isinstance(x, list) and len(x) == 2]
+except ValueError:
+    gorulen = []
+if any(x[0] == yanit for x in gorulen) or (gorulen and zaman < max(x[1] for x in gorulen) - 600000):
+    red("eski istek")
+os.makedirs(os.path.dirname(e["W_GORULEN"]), exist_ok=True)
+with open(e["W_GORULEN"] + ".yeni", "w", encoding="utf-8") as f:
+    json.dump((gorulen + [[yanit, zaman]])[-100:], f)
+os.replace(e["W_GORULEN"] + ".yeni", e["W_GORULEN"])
+
+sayi = 0
+if macler and ag:
+    yayin = str(ag.network.broadcast_address)
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        if not KOK:
+            s.bind((str(ag.ip), 0))
+        for tur in range(3):
+            if tur:
+                time.sleep(0.3)
+            for m in macler:
+                p = b"\xff" * 6 + bytes.fromhex(m.replace(":", "")) * 16
+                if KOK:
+                    with open(KOK + "/wol-giden", "a") as f:
+                        f.write(yayin + " " + p.hex() + "\n")
+                else:
+                    for port in (9, 7):
+                        s.sendto(p, (yayin, port))
+        sayi = len(macler)
+        print("[OK] %d tahtaya uyandırma paketi gönderildi." % sayi)
+    except OSError as x:
+        print("[UYARI] Uyandırma paketi gönderilemedi: %s" % x)
+cevap = json.dumps({"mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi})
+subprocess.run(["curl", "-sS", "-f", "--max-time", "10", "--data-binary", cevap, e["W_ZIL"] + "tahta-ayar-yanit/" + yanit], capture_output=True)
+PY
+}
+
 # ---------- Zil dinleyici (2.7.0) ----------
 # tahta-ayar-dinle.service çalıştırır. Yedek hatta (Piping Server) bu tahtanın kutusunu bekler:
 # <zil kökü>tahta-ayar/<okul>--<tahta>. Panel paketi Firestore'a yazınca bu kutuya "cek" gönderir.
@@ -2895,9 +3052,11 @@ print(kok + "tahta-ayar/" + okul + "--" + tahta)
 PY
 )" || { echo "[HATA] uzak.json bozuk."; exit 1; }
   echo "[BİLGİ] Zil dinleniyor: $ZIL_ADRES"
-  bekle=5; tur=0
+  bekle=5; tur=0; wol_kalan=10
   while :; do
     if yonetilen_mi || [ ! -f "$KOK$UZAK_AYAR" ]; then exit 0; fi
+    # Açılışta ağ henüz gelmemiş olabilir: uzaktan başlatma ayarı yazılana dek ilk 10 turda denenir (2.9.0).
+    if [ "$wol_kalan" -gt 0 ]; then uzak_wol >/dev/null 2>&1 && wol_kalan=0 || wol_kalan=$((wol_kalan - 1)); fi
     cevap="$(curl -sS -f --max-time "${TAHTA_TEST_ZIL_SURE:-50}" "$ZIL_ADRES" 2>/dev/null)"; k=$?
     if [ $k -eq 0 ]; then
       bekle=5
@@ -2907,6 +3066,7 @@ PY
           if [ -n "$KOK" ]; then bash "$0" --cek
           else systemctl start --no-block tahta-ayar-cek.service >/dev/null 2>&1; fi
           echo "[BİLGİ] Zil geldi, paket okunuyor." ;;
+        "wol "*) uzak_wol "${cevap#wol }" ;;
       esac
       sleep 1
     elif [ $k -ne 28 ]; then

@@ -41,6 +41,10 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(404); self.end_headers(); return
         open(os.path.join(K, "okuma"), "a").write("1")
         b = open(y, "rb").read(); self.send_response(200); self.end_headers(); self.wfile.write(b)
+    def do_POST(self):   # tahtanın wol yanıtı (2.9.0)
+        b = self.rfile.read(int(self.headers["Content-Length"]))
+        open(os.path.join(K, "yanit" + self.path.replace("/", "_")), "wb").write(b)
+        self.send_response(200); self.end_headers()
     def do_PATCH(self):
         ad = self.path.split("/betikDurum/")[1].split("?")[0]
         b = self.rfile.read(int(self.headers["Content-Length"]))
@@ -298,6 +302,48 @@ adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\",\"ad\":\"ESKİ\",\"zaman
 adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-baska\",\"ad\":\"BAŞKA\",\"zaman\":300}"; bash "$KURULU" --cek >/dev/null
 adpaket "{\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\",\"ad\":\"SAHTE\",\"zaman\":300}" "$BASKA"; bash "$KURULU" --cek >/dev/null
 dogrula "eski tarihli, başka tahtanın ve yanlış imzalı ad alınmaz" '[ "$(alan "$AD_D" ad)" = "8-A" ]'
+
+echo "== 11) Uzaktan başlatma (2.9.0): imzalı wol zili, yanıt kutusu, uyandırma paketi =="
+rm -f "$KOK/fs/zil"
+AGD="$KOK/sys/class/net/enp3s0f0"; mkdir -p "$AGD/device" "$KOK/sys/class/net/wlan0/device" "$KOK/sys/class/net/wlan0/wireless"
+echo 1 > "$AGD/type"; echo 1 > "$AGD/carrier"; echo 00:09:df:91:4a:40 > "$AGD/address"
+echo 1 > "$KOK/sys/class/net/wlan0/type"; echo 1 > "$KOK/sys/class/net/wlan0/carrier"; echo 00:11:22:33:44:54 > "$KOK/sys/class/net/wlan0/address"
+printf '#!/bin/bash\necho "2: enp3s0f0    inet 10.42.46.244/26 brd 10.42.46.255 scope global enp3s0f0"\n' > "$SAHTE/ip"
+cat > "$SAHTE/nmcli" <<E3
+#!/bin/bash
+echo "\$*" >> "$KOK/nmcli-cagri"
+case "\$*" in *CON-UUID*) echo 11111111-2222-3333-4444-555555555555 ;; *modify*) echo magic > "$KOK/nm-wol" ;; *) cat "$KOK/nm-wol" 2>/dev/null || echo default ;; esac
+E3
+chmod +x "$SAHTE/ip" "$SAHTE/nmcli"
+wolzil() { # $1: istek JSON, $2: gizli anahtar -> $KOK/fs/zil; yanıt kutusunun adını yazar
+  (cd "$PANO" && G="$1" K="${2:-$GIZLI}" Z="$KOK/fs/zil" node --input-type=module -e "
+import { writeFileSync } from 'node:fs'
+import { wolIstegi } from './src/tahta/betikOkul.js'
+const r = wolIstegi(JSON.parse(process.env.G), process.env.K)
+writeFileSync(process.env.Z, r.govde); process.stdout.write(r.yanit)
+")
+}
+dinle() { TAHTA_TEST_DINLE_TUR=1 bash "$KURULU" --dinle > "$KOK/dinle-cikti"; }
+T0=1800000000000; KIM="\"okul\":\"$UZUN\",\"tahta\":\"t-0123456789\""
+TAHTA_TEST_DINLE_TUR=2 bash "$KURULU" --dinle >/dev/null
+dogrula "kart açılışta ayarlanır, NetworkManager'a bir kez yazılır" '[ "$(grep -c modify "$KOK/nmcli-cagri")" = 1 ] && grep -q "802-3-ethernet.wake-on-lan magic" "$KOK/nmcli-cagri"'
+: > "$KOK/fs/okuma"
+Y="$(wolzil "{$KIM,\"zaman\":$T0}")"; dinle
+dogrula "bilgi isteği: MAC, ağ ve sonuç yanıt kutusuna yazılır" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mac)" = 00:09:df:91:4a:40 ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" ip)" = 10.42.46.244/26 ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" wol)" = acik ] && [ ! -f "$KOK/wol-giden" ]'
+Y="$(wolzil "{$KIM,\"zaman\":$((T0+1000)),\"macler\":[\"00:09:df:91:4a:41\",\"00:09:df:91:4a:42\"]}")"; cp "$KOK/fs/zil" "$KOK/eski-zil"; dinle
+dogrula "uyandırma paketi yayın adresine gider (2 tahta × 3)" '[ "$(grep -c "^10.42.46.255 ffffffffffff0009df914a4[12]" "$KOK/wol-giden")" = 6 ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" sayi)" = 2 ]'
+dogrula "Firestore okunmadı" '[ ! -s "$KOK/fs/okuma" ]'
+cp "$KOK/eski-zil" "$KOK/fs/zil"; dinle
+dogrula "aynı istek ikinci kez alınmaz" '[ "$(grep -c . "$KOK/wol-giden")" = 6 ] && grep -q "eski istek" "$KOK/dinle-cikti"'
+M1='"macler":["00:09:df:91:4a:43"]'
+wolzil "{$KIM,\"zaman\":$((T0-700000)),$M1}" >/dev/null; dinle
+dogrula "çok eski tarihli istek alınmaz" 'grep -q "eski istek" "$KOK/dinle-cikti"'
+wolzil "{$KIM,\"zaman\":$((T0+2000)),$M1}" "$BASKA" >/dev/null; dinle
+dogrula "yanlış imzalı istek alınmaz" 'grep -q "imza tutmadı" "$KOK/dinle-cikti"'
+wolzil "{\"okul\":\"$UZUN\",\"tahta\":\"t-baska\",\"zaman\":$((T0+3000)),$M1}" >/dev/null; dinle
+dogrula "başka tahtanın isteği alınmaz" 'grep -q "bu tahta için değil" "$KOK/dinle-cikti"'
+printf 'wol {bozuk' > "$KOK/fs/zil"; dinle
+dogrula "bozuk zil dinleyiciyi düşürmez, paket çıkmaz" '[ $? -eq 0 ] && [ "$(grep -c . "$KOK/wol-giden")" = 6 ]'
 
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
