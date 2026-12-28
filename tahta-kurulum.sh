@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.9.0"
+SURUM="2.9.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2215,6 +2215,9 @@ ZIL_GUNLUK_SINIR=300
 ZIL_KOK_VARSAYILAN="https://ppng.io/"
 # "Açılışta" seçilen sistem güncellemesi zil ile gelince burada bekler, bir sonraki açılışta yapılır.
 SISTEM_BEKLEYEN="$DURUM_DIZIN/uzak-sistem-bekleyen"
+# 2.9.1: tahta uzaktan yönetime yeni katıldı (yeni kurulum ya da kilidin kaldırılması). İlk --cek bunu görünce tahtayı hemen
+# panel listesine yazar ve katılmadan önce gönderilmiş paketlerin sistem güncellemesini atlar.
+UZAK_YENI="$DURUM_DIZIN/uzak-yeni"
 FIRESTORE_ADRES="${TAHTA_TEST_FIRESTORE:-https://firestore.googleapis.com/v1/projects/digitalpano-84947/databases/(default)/documents}"
 FIRESTORE_ANAHTAR='AIzaSyB9mFJzlFR-Bm87jn9WbzHlVu-_kzdN1c4'
 # Açılış servisi yalnız tek başına modda ve uzak.json varken durur. Kilit kurulunca kapanır, kaldırılınca geri gelir.
@@ -2256,7 +2259,10 @@ MemoryMax=64M
 [Install]
 WantedBy=multi-user.target"
     local ilk=0
-    [ -f "$KOK$CEK_SERVIS" ] || ilk=1
+    if [ ! -f "$KOK$CEK_SERVIS" ]; then
+      ilk=1
+      mkdir -p "$KOK$DURUM_DIZIN"; : > "$KOK$UZAK_YENI"; rm -f "$KOK$SISTEM_BEKLEYEN"
+    fi
     if [ "$(cat "$KOK$CEK_SERVIS" 2>/dev/null)" != "$yeni_cek" ]; then printf '%s\n' "$yeni_cek" > "$KOK$CEK_SERVIS"; degisti=1; fi
     if [ "$(cat "$KOK$DINLE_SERVIS" 2>/dev/null)" != "$yeni_dinle" ]; then printf '%s\n' "$yeni_dinle" > "$KOK$DINLE_SERVIS"; degisti=1; fi
     if [ -z "$KOK" ]; then
@@ -2377,7 +2383,7 @@ if [ "$MOD" = "cek" ]; then
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_KOK="$KOK" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -2780,9 +2786,36 @@ def sistem_guncelle():
     except OSError:
         pass
 
+def tur_(v):
+    if isinstance(v, bool):
+        return {"booleanValue": v}
+    if isinstance(v, int):
+        return {"integerValue": str(v)}
+    return {"stringValue": str(v)}
+def gonder(alanlar):
+    govde = json.dumps({"fields": {k: tur_(v) for k, v in alanlar.items()}}).encode("utf-8")
+    istek = urllib.request.Request(e["C_ADRES"] + "/betikDurum/" + okul + "--" + tahta + "?key=" + e["C_ANAHTAR"], data=govde, method="PATCH", headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(istek, timeout=20).read()
+
 bas = time.time()
 okul_surum = onceki_oku(e["C_SURUM_DOSYA"])
 tahta_surum = onceki_oku(e["C_TAHTA_SURUM_DOSYA"])
+
+# ---- Yeni katılan tahta (2.9.1) ----
+try:
+    katildi = int(os.path.getmtime(e["C_YENI"]) * 1000)
+except OSError:
+    katildi = None
+if katildi is not None:
+    # Liste ilk paketin bitmesini beklemesin. Yazılamazsa paket bitince zaten yazılır.
+    try:
+        gonder({"okul": okul, "tahta": tahta, "ad": socket.gethostname()[:60], "betik": betik_surumu()[:20], "paket": okul_surum,
+                "sonuc": "tamam", "ozet": "tahta panele katıldı", "paketSayisi": -1, "yenidenBaslat": False,
+                "zaman": int(time.time() * 1000), "sureSn": 0})
+    except Exception as x:
+        gunluk("[UYARI] Tahta panel listesine yazılamadı: " + str(x)[:120])
+    if not tahta_hata:
+        os.remove(e["C_YENI"])
 is_yapildi = False
 # Okul paketi önce, tahta paketi sonra: ikisi aynı ayara dokunursa tahtaya özel olan kalır.
 for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", e["C_SURUM_DOSYA"]),
@@ -2804,6 +2837,11 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     else:
         tahta_surum = g["surum"]
     gunluk("== %s %d uygulanıyor (okul %s, tahta %s) ==" % (ad, g["surum"], okul, tahta))
+    if katildi is not None and g.get("sistem") is True and isinstance(g.get("zaman"), int) and g["zaman"] < katildi:
+        g = {**g, "sistem": False}
+        gunluk("[BİLGİ] Sistem güncellemesi atlandı: paket tahta katılmadan önce gönderilmiş.")
+        if not (g.get("betik") or g.get("adimlar") or isinstance(g.get("yerImleri"), list)):
+            continue
     yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem"))
     bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
@@ -2830,16 +2868,6 @@ gunluk("[%s] Paket (okul %d, tahta %d): %s" % ({"tamam": "OK", "uyari": "UYARI",
 
 # ---- Sonucu panele yaz (betikDurum/<okul>--<tahta>) ----
 # tahtaPaket alanını bilmeyen eski Firestore kuralı yazımı reddeder (403): o zaman alansız yeniden yazılır.
-def tur_(v):
-    if isinstance(v, bool):
-        return {"booleanValue": v}
-    if isinstance(v, int):
-        return {"integerValue": str(v)}
-    return {"stringValue": str(v)}
-def gonder(alanlar):
-    govde = json.dumps({"fields": {k: tur_(v) for k, v in alanlar.items()}}).encode("utf-8")
-    istek = urllib.request.Request(e["C_ADRES"] + "/betikDurum/" + okul + "--" + tahta + "?key=" + e["C_ANAHTAR"], data=govde, method="PATCH", headers={"Content-Type": "application/json"})
-    urllib.request.urlopen(istek, timeout=20).read()
 alanlar = dict(durum)
 for deneme in range(4):
     try:
@@ -3593,7 +3621,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     # 2.7.0: uzaktan yönetim (açılış servisi, zil dinleyici, okul bilgisi ve sürüm işaretleri)
     systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
-    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$SISTEM_BEKLEYEN" "$KURULUM_YOLU_DOSYA"
+    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$KURULUM_YOLU_DOSYA"
     rm -rf /run/tahta-ayar
     systemctl daemon-reload
     echo "[OK] Tahtaya kurulu araç, otomatik güncelleme ve uzaktan yönetim kaldırıldı."

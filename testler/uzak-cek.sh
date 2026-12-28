@@ -103,6 +103,7 @@ echo "== 2) Paket yok: hiçbir şey yazılmaz =="
 bash "$KURULU" --cek >/dev/null; RC=$?
 dogrula "rc=0, durum yazılmadı" '[ "$RC" -eq 0 ] && ! ls "$KOK"/fs/durum-* >/dev/null 2>&1'
 
+rm -f "$KOK/var/lib/tahta-kurulum/uzak-yeni"   # katılma ayrı sınanır (son bölüm)
 echo "== 3) İmzalı paket: yer imleri + ayar + sistem güncellemesi bir kez =="
 paket '{"okul":"nimetullah","surum":1,"adimlar":["chrome","firefox"],"yerImleri":[{"ad":"EBA","url":"https://www.eba.gov.tr"},{"ad":"MEBBİS Öğretmen","url":"https://mebbis.meb.gov.tr"}],"sistem":true}'
 bash "$KURULU" --cek >/dev/null; RC=$?
@@ -344,6 +345,28 @@ wolzil "{\"okul\":\"$UZUN\",\"tahta\":\"t-baska\",\"zaman\":$((T0+3000)),$M1}" >
 dogrula "başka tahtanın isteği alınmaz" 'grep -q "bu tahta için değil" "$KOK/dinle-cikti"'
 printf 'wol {bozuk' > "$KOK/fs/zil"; dinle
 dogrula "bozuk zil dinleyiciyi düşürmez, paket çıkmaz" '[ $? -eq 0 ] && [ "$(grep -c . "$KOK/wol-giden")" = 6 ]'
+
+
+echo "== Yeni katılan tahta (2.9.1): hemen listeye girer, eski paketin sistem güncellemesi atlanır =="
+D="$KOK/fs/durum-nimetullah--tahta-6a-abc123.json"; YENI="$KOK/var/lib/tahta-kurulum/uzak-yeni"; US="$KOK/var/lib/tahta-kurulum/uzak-surum"
+printf '{"okul":"nimetullah","anahtar":"%s","tahta":"tahta-6a-abc123"}' "$ACIK" > "$KOK/etc/tahta-ayar/uzak.json"
+rm -f "$KOK/fs/tahta-paket.json" "$KOK/fs/ad-paket.json" "$KOK/fs/eski-kural" "$KOK/run/tahta-ayar/zil" "$D" "$US"
+mkdir -p "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
+dogrula "kilit kuruluyken işaret yok" '[ ! -f "$YENI" ]'
+echo x > "$BEK"; rm -rf "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
+dogrula "kilit kaldırılınca işaret konur, eski bekleyen güncelleme silinir" '[ -f "$YENI" ] && [ ! -f "$BEK" ]'
+ESKI_Z=$(( ($(date +%s) - 86400) * 1000 )); YENI_Z=$(( ($(date +%s) + 60) * 1000 ))
+paket "{\"okul\":\"nimetullah\",\"surum\":50,\"adimlar\":[],\"sistem\":true,\"zaman\":$ESKI_Z}"
+bash "$KURULU" --cek > "$KOK/cek-cikti"
+dogrula "yalnız eski sistem güncellemesi: tahta listede, güncelleme yapılmadı" '[ "$(oz "$D" ozet)" = "tahta panele katıldı" ] && grep -q "Sistem güncellemesi atlandı" "$KOK/cek-cikti" && [ "$(cat "$US")" = 50 ] && [ ! -f "$YENI" ]'
+bash "$KURULU" --cek > "$KOK/cek-cikti"
+dogrula "sonraki açılışta yeniden uygulanmaz" 'grep -q "zaten uygulandı" "$KOK/cek-cikti"'
+: > "$YENI"; paket "{\"okul\":\"nimetullah\",\"surum\":51,\"adimlar\":[\"chrome\"],\"sistem\":true,\"zaman\":$ESKI_Z}"
+bash "$KURULU" --cek >/dev/null
+dogrula "eski paketin ayarları uygulanır, güncellemesi atlanır" '[ "$(oz "$D" ozet)" = "ayarlar" ] && [ "$(oz "$D" paketSayisi)" = -1 ]'
+: > "$YENI"; paket "{\"okul\":\"nimetullah\",\"surum\":52,\"adimlar\":[],\"sistem\":true,\"zaman\":$YENI_Z}"
+bash "$KURULU" --cek >/dev/null
+dogrula "katıldıktan sonra gönderilen güncelleme yapılır" '[ "$(oz "$D" ozet)" = "sistem güncellemesi" ] && [ "$(oz "$D" paketSayisi)" = 1 ]'
 
 echo
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
