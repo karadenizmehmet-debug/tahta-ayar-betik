@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.9.2"
+SURUM="2.10.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -37,6 +37,8 @@ SURUM="2.9.2"
 #                                                   gönderince yedek hattan (ppng.io) "cek" gelir; tahta hemen --cek çalıştırır.
 #                                                   Zil yalnız tetikler, güvenlik imzalı Firestore paketindedir.
 #                                                   2.9.0: uzaktan başlatma (Wake-on-LAN) ayarı ve imzalı "wol" zili de burada.
+#                                                   2.10.0: imzalı "guc" zili tahtayı kapatır ya da yeniden başlatır.
+#   tahta-ayar --guc=kapat|yeniden-baslat        -> 2.10.0: ekranda geri sayar, süre dolunca kapatır / yeniden başlatır
 #   tahta-ayar --servis-esitle                   -> 2.7.0: uzaktan yönetim servislerini düzeltir (betik yenilenince)
 #   tahta-ayar --sistem-guncelle                 -> yalnız Pardus/ETAP güncellemesi (2.4.0); JSON'da
 #                                                   paket_sayisi ve yeniden_baslat alanları
@@ -2071,6 +2073,7 @@ KURULUM_YOLU=""
 PANEL_ADIMLARI="chrome firefox varsayilan klasor temizlik saat"
 SISTEM_GUNCELLE=0
 GUNCELLENEN=0
+GUC_ISLEM=""
 PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
@@ -2079,6 +2082,8 @@ for arg in "$@"; do
     --cek) MOD="cek"; MOD_VERILDI=1 ;;
     --dinle) MOD="dinle"; MOD_VERILDI=1 ;;
     --servis-esitle) MOD="servis-esitle"; MOD_VERILDI=1 ;;
+    --guc=kapat|--guc=yeniden-baslat) MOD="guc"; MOD_VERILDI=1; GUC_ISLEM="${arg#*=}" ;;
+    --guc=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --sistem-guncelle) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1; SISTEM_GUNCELLE=1 ;;
     --durum) MOD="durum"; MOD_VERILDI=1 ;;
     --sifirla) MOD="sifirla"; MOD_VERILDI=1 ;;
@@ -2901,13 +2906,91 @@ PY
   exit $CEK_KOD
 fi
 
+# ---------- Panelden kapatma / yeniden başlatma (2.10.0) ----------
+# Yarıda kesilmemesi gereken iş: panel paketi / sistem güncellemesi ya da başka bir paket kurulumu (dpkg kilidi).
+is_suruyor() {
+  if [ -n "$KOK" ]; then [ -f "$KOK/is-suruyor" ]; return; fi
+  systemctl is-active --quiet tahta-ayar-cek.service && return 0
+  python3 - <<'PY'
+import fcntl, sys
+for y in ("/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"):
+    try:
+        with open(y, "r+") as f:
+            fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    except OSError:
+        pass
+sys.exit(1)
+PY
+}
+if [ "$MOD" = "guc" ]; then
+  if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: kapatma kilit panelinden yapılır."; exit 0; fi
+  [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --guc root ister."; exit 1; }
+  GUC_SURE="${TAHTA_TEST_GUC_SURE:-60}"
+  if [ -z "$KOK" ]; then
+    G_ISLEM="$GUC_ISLEM" G_SURE="$GUC_SURE" python3 - <<'PY' &
+import os, pwd, subprocess, sys
+PENCERE = r"""
+import sys, time, gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk
+is_, son = sys.argv[1], time.time() + int(sys.argv[2])
+p = Gtk.CssProvider()
+p.load_from_data(b".kart { background: #9a3412; border-radius: 18px; padding: 30px 44px; } .baslik { color: #fff; font-size: 30px; font-weight: 600; } .alt { color: #ffe4d6; font-size: 20px; } window { background: transparent; }")
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+w = Gtk.Window(type=Gtk.WindowType.POPUP); w.set_keep_above(True); w.set_position(Gtk.WindowPosition.CENTER)
+g = w.get_screen().get_rgba_visual()
+if g: w.set_visual(g); w.set_app_paintable(True)
+k = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); k.get_style_context().add_class("kart")
+b = Gtk.Label(); b.get_style_context().add_class("baslik")
+a = Gtk.Label(label="Lütfen çalışmanızı kaydedin."); a.get_style_context().add_class("alt")
+k.pack_start(b, False, False, 0); k.pack_start(a, False, False, 0); w.add(k)
+def yaz():
+    b.set_text("Tahta %d saniye sonra %s" % (max(0, round(son - time.time())), "kapanacak" if is_ == "kapat" else "yeniden başlatılacak"))
+    return True
+yaz(); w.show_all(); GLib.timeout_add(500, yaz); Gtk.main()
+"""
+# Açık grafik oturum yoksa (giriş ekranı) uyarı gösterilmez
+for pid in filter(str.isdigit, os.listdir("/proc")):
+    try:
+        uid = os.stat("/proc/" + pid).st_uid
+        if uid < 1000:
+            continue
+        ort = dict(x.split("=", 1) for x in open("/proc/%s/environ" % pid, "rb").read().decode("utf-8", "replace").split("\0") if "=" in x)
+        kul = pwd.getpwuid(uid)
+    except (OSError, ValueError, KeyError):
+        continue
+    if ort.get("DISPLAY"):
+        xa = ort.get("XAUTHORITY") or os.path.join(kul.pw_dir, ".Xauthority")
+        sys.exit(subprocess.run(["runuser", "-u", kul.pw_name, "--", "env", "DISPLAY=" + ort["DISPLAY"], "XAUTHORITY=" + xa, "python3", "-c", PENCERE,
+                                 os.environ["G_ISLEM"], os.environ["G_SURE"]]).returncode)
+PY
+  fi
+  sleep "$GUC_SURE"
+  # Geri sayım sırasında güncelleme başladıysa vazgeçilir: Pardus yarıda kalmasın
+  if is_suruyor; then
+    echo "$(date '+%d.%m.%Y %H:%M:%S') [UYARI] Panelden $GUC_ISLEM yapılmadı: güncelleme sürüyor." | tee -a "$KOK$KAYIT_DOSYA"
+    exit 1
+  fi
+  echo "$(date '+%d.%m.%Y %H:%M:%S') [OK] Panelden $GUC_ISLEM isteği uygulanıyor." | tee -a "$KOK$KAYIT_DOSYA"
+  [ "$GUC_ISLEM" = "kapat" ] && GUC_KOMUT=poweroff || GUC_KOMUT=reboot
+  if [ -n "$KOK" ]; then echo "$GUC_KOMUT" >> "$KOK/guc-komut"; exit 0; fi
+  systemctl "$GUC_KOMUT"
+  exit $?
+fi
+
 # ---------- Uzaktan başlatma: Wake-on-LAN (2.9.0) ----------
 # Dinleyici açılışta kablolu kartı, tahta kapalıyken uyandırma paketini dinleyecek biçimde ayarlar (NetworkManager kaydıyla).
 # Panelin imzalı "wol" zilinde bu tahtanın MAC/ağ bilgisini tek kullanımlık yanıt kutusuna yazar; listede MAC varsa aynı
 # ağdaki kapalı tahtalara uyandırma paketi yollar. Firestore kullanılmaz. BIOS'taki "PME ile uyan" buradan görülmez.
 # $1: zil gövdesindeki imzalı zarf (boşsa yalnız kart ayarlanır). Çıkış 0: ayar kalıcı yazıldı ya da kart desteklemiyor.
+# Aynı yol 2.10.0'da imzalı "guc" zilini de işler (t: betik-guc, islem: kapat | yeniden-baslat): bir dakika geri sayan
+# --guc çalışması başlatılır, sonuç yanıt kutusuna yazılır. Güncelleme ya da ayar işi sürerken yapılmaz ("mesgul").
 uzak_wol() {
-  W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
+  local mesgul=0
+  is_suruyor && mesgul=1
+  W_MESGUL="$mesgul" W_KURULU="$KURULU_YOL" W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
 import array, base64, fcntl, ipaddress, json, os, re, socket, struct, subprocess, sys, tempfile, time
 e = os.environ
 KOK = e["W_KOK"]
@@ -3009,9 +3092,12 @@ try:
     g = zarf["govde"]
     if not isinstance(g, dict) or not imza_dogru(g, zarf["imza"], ayar["anahtar"]):
         red("imza tutmadı")
-    if g.get("t") != "betik-wol" or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
+    if g.get("t") not in ("betik-wol", "betik-guc") or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
         red("bu tahta için değil")
-    macler, yanit, zaman = g.get("macler"), g.get("yanit"), g.get("zaman")
+    guc = g.get("islem") if g["t"] == "betik-guc" else None
+    if g["t"] == "betik-guc" and guc not in ("kapat", "yeniden-baslat"):
+        red("bozuk istek")
+    macler, yanit, zaman = [] if guc else g.get("macler"), g.get("yanit"), g.get("zaman")
     if not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
             or not isinstance(macler, list) or len(macler) > 40 or not all(isinstance(m, str) and MAC.fullmatch(m) and m != "00:00:00:00:00:00" for m in macler):
         red("bozuk istek")
@@ -3028,6 +3114,27 @@ os.makedirs(os.path.dirname(e["W_GORULEN"]), exist_ok=True)
 with open(e["W_GORULEN"] + ".yeni", "w", encoding="utf-8") as f:
     json.dump((gorulen + [[yanit, zaman]])[-100:], f)
 os.replace(e["W_GORULEN"] + ".yeni", e["W_GORULEN"])
+
+def yanitla(d):
+    subprocess.run(["curl", "-sS", "-f", "--max-time", "10", "--data-binary", json.dumps(d), e["W_ZIL"] + "tahta-ayar-yanit/" + yanit], capture_output=True)
+if guc:
+    # Yakalanıp saklanmış eski istek tahtayı sonradan kapatmasın: istek tahtanın saatine göre en çok 10 dakikalık olmalı.
+    if abs(time.time() * 1000 - zaman) > 600000:
+        sonuc = "saat"
+    elif e["W_MESGUL"] == "1":
+        sonuc = "mesgul"
+    elif KOK:
+        with open(KOK + "/guc-giden", "a") as f:
+            f.write(guc + "\n")
+        sonuc = "tamam"
+    else:
+        # Birim adı tektir: geri sayım sürerken gelen ikinci istek başlatılamaz.
+        r = subprocess.run(["systemd-run", "--quiet", "--collect", "--unit=tahta-ayar-guc", "/bin/bash", e["W_KURULU"], "--guc=" + guc], capture_output=True)
+        suruyor = r.returncode != 0 and subprocess.run(["systemctl", "is-active", "--quiet", "tahta-ayar-guc.service"]).returncode == 0
+        sonuc = "tamam" if r.returncode == 0 else "suruyor" if suruyor else "hata"
+    print("[BİLGİ] Panelden %s isteği: %s." % (guc, sonuc))
+    yanitla({"guc": sonuc})
+    sys.exit(0)
 
 sayi = 0
 if macler and ag:
@@ -3052,8 +3159,7 @@ if macler and ag:
         print("[OK] %d tahtaya uyandırma paketi gönderildi." % sayi)
     except OSError as x:
         print("[UYARI] Uyandırma paketi gönderilemedi: %s" % x)
-cevap = json.dumps({"mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi})
-subprocess.run(["curl", "-sS", "-f", "--max-time", "10", "--data-binary", cevap, e["W_ZIL"] + "tahta-ayar-yanit/" + yanit], capture_output=True)
+yanitla({"mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi})
 PY
 }
 
@@ -3095,6 +3201,7 @@ PY
           else systemctl start --no-block tahta-ayar-cek.service >/dev/null 2>&1; fi
           echo "[BİLGİ] Zil geldi, paket okunuyor." ;;
         "wol "*) uzak_wol "${cevap#wol }" ;;
+        "guc "*) uzak_wol "${cevap#guc }" ;;
       esac
       sleep 1
     elif [ $k -eq 28 ]; then

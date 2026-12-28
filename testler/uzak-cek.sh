@@ -347,6 +347,36 @@ printf 'wol {bozuk' > "$KOK/fs/zil"; dinle
 dogrula "bozuk zil dinleyiciyi düşürmez, paket çıkmaz" '[ $? -eq 0 ] && [ "$(grep -c . "$KOK/wol-giden")" = 6 ]'
 
 
+echo "== Panelden kapatma / yeniden başlatma (2.10.0) =="
+guczil() { # $1: istek JSON, $2: gizli anahtar -> $KOK/fs/zil; yanıt kutusunun adını yazar
+  (cd "$PANO" && G="$1" K="${2:-$GIZLI}" Z="$KOK/fs/zil" node --input-type=module -e "
+import { writeFileSync } from 'node:fs'
+import { gucIstegi } from './src/tahta/betikOkul.js'
+const r = gucIstegi(JSON.parse(process.env.G), process.env.K)
+writeFileSync(process.env.Z, r.govde); process.stdout.write(r.yanit)
+")
+}
+gsonuc() { alan "$KOK/fs/yanit_tahta-ayar-yanit_$1" guc; }
+rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json" "$KOK/guc-giden"
+Y="$(guczil "{$KIM,\"islem\":\"kapat\"}")"; cp "$KOK/fs/zil" "$KOK/eski-zil"; dinle
+dogrula "imzalı kapatma isteği alınır, yanıt yazılır" '[ "$(gsonuc "$Y")" = tamam ] && [ "$(cat "$KOK/guc-giden")" = kapat ]'
+cp "$KOK/eski-zil" "$KOK/fs/zil"; dinle
+dogrula "aynı istek ikinci kez kapatmaz" '[ "$(grep -c . "$KOK/guc-giden")" = 1 ]'
+Y="$(guczil "{$KIM,\"islem\":\"yeniden-baslat\"}")"; dinle
+dogrula "yeniden başlatma isteği alınır" '[ "$(gsonuc "$Y")" = tamam ] && [ "$(tail -1 "$KOK/guc-giden")" = yeniden-baslat ]'
+touch "$KOK/is-suruyor"; Y="$(guczil "{$KIM,\"islem\":\"kapat\"}")"; dinle
+dogrula "güncelleme sürerken reddedilir" '[ "$(gsonuc "$Y")" = mesgul ] && [ "$(grep -c . "$KOK/guc-giden")" = 2 ]'
+TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=kapat >/dev/null
+dogrula "geri sayımda güncelleme başlarsa kapanmaz" '[ $? -ne 0 ] || [ ! -f "$KOK/guc-komut" ]'
+rm -f "$KOK/is-suruyor"
+guczil "{$KIM,\"islem\":\"kapat\"}" "$BASKA" >/dev/null; dinle
+dogrula "yanlış imzalı kapatma alınmaz" 'grep -q "imza tutmadı" "$KOK/dinle-cikti" && [ "$(grep -c . "$KOK/guc-giden")" = 2 ]'
+rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
+Y="$(guczil "{$KIM,\"islem\":\"kapat\",\"zaman\":$(( ($(date +%s) - 3600) * 1000 ))}")"; dinle
+dogrula "bir saat önceki istek kapatmaz" '[ "$(gsonuc "$Y")" = saat ] && [ "$(grep -c . "$KOK/guc-giden")" = 2 ]'
+TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=kapat >/dev/null; TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=yeniden-baslat >/dev/null
+dogrula "süre dolunca doğru komut çalışır" '[ "$(tr "\n" " " < "$KOK/guc-komut")" = "poweroff reboot " ]'
+
 echo "== Yeni katılan tahta (2.9.1): hemen listeye girer, eski paketin sistem güncellemesi atlanır =="
 D="$KOK/fs/durum-nimetullah--tahta-6a-abc123.json"; YENI="$KOK/var/lib/tahta-kurulum/uzak-yeni"; US="$KOK/var/lib/tahta-kurulum/uzak-surum"
 printf '{"okul":"nimetullah","anahtar":"%s","tahta":"tahta-6a-abc123"}' "$ACIK" > "$KOK/etc/tahta-ayar/uzak.json"
