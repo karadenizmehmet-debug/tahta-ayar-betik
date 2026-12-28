@@ -377,6 +377,29 @@ dogrula "bir saat önceki istek kapatmaz" '[ "$(gsonuc "$Y")" = saat ] && [ "$(g
 TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=kapat >/dev/null; TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=yeniden-baslat >/dev/null
 dogrula "süre dolunca doğru komut çalışır" '[ "$(tr "\n" " " < "$KOK/guc-komut")" = "poweroff reboot " ]'
 
+echo "== Panelden kilit kurma (2.11.0) =="
+DEPO="$KOK/var/lib/tahta-kilit-depo"; rm -rf "$DEPO"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
+N0="$(grep -c . "$KOK/guc-giden")"
+Y="$(guczil "{$KIM,\"islem\":\"kilit-kur\"}")"; dinle
+dogrula "tahtada paket yoksa kurulmaz" '[ "$(gsonuc "$Y")" = depo-yok ] && [ "$(grep -c . "$KOK/guc-giden")" = "$N0" ]'
+mkdir -p "$DEPO/kaynak" "$DEPO/electron"; echo '{"version":"1.0.52"}' > "$DEPO/kaynak/package.json"; echo x > "$DEPO/electron/electron"
+cat > "$DEPO/kur.sh" <<'KS'
+echo "$*" > "$TAHTA_KILIT_KOK/kur-arg"; [ -f "$TAHTA_KILIT_KOK/kur-bozuk" ] && { mkdir -p "$TAHTA_KILIT_KOK/opt/tahta-kilit"; exit 1; }
+mkdir -p "$TAHTA_KILIT_KOK/opt/tahta-kilit"
+KS
+echo 'rm -rf "$TAHTA_KILIT_KOK/opt/tahta-kilit"; echo bozdu > "$TAHTA_KILIT_KOK/etc/tahta-ayar/uzak.json"' > "$DEPO/kaldir.sh"
+Y="$(wolzil "{$KIM,\"zaman\":$(date +%s)000}")"; dinle
+dogrula "bilgi yanıtında bekleyen paketin sürümü var" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" depo)" = 1.0.52 ]'
+Y="$(guczil "{$KIM,\"islem\":\"kilit-kur\"}")"; dinle
+dogrula "paket varsa kabul edilir" '[ "$(gsonuc "$Y")" = tamam ] && [ "$(tail -1 "$KOK/guc-giden")" = kilit-kur ]'
+UZ="$(cat "$KOK/etc/tahta-ayar/uzak.json")"; touch "$KOK/kur-bozuk"
+TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=kilit-kur >/dev/null; RC=$?
+dogrula "kurulum yarıda kalırsa geri alınır, kimlik ve servisler durur" '[ $RC -eq 1 ] && [ ! -d "$KOK/opt/tahta-kilit" ] && [ "$(cat "$KOK/etc/tahta-ayar/uzak.json")" = "$UZ" ] && [ -f "$KOK/etc/systemd/system/tahta-ayar-dinle.service" ]'
+rm -f "$KOK/kur-bozuk"
+TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=kilit-kur >/dev/null; RC=$?
+dogrula "kilit okulla başlayan kimlikle kurulur, betik dinleyicisi kapanır" '[ $RC -eq 0 ] && grep -q -- "--okul $UZUN .*--tahta-id $UZUN-t-0123456789" "$KOK/kur-arg" && [ ! -f "$KOK/etc/systemd/system/tahta-ayar-dinle.service" ]'
+rm -rf "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null; rm -f "$KOK/var/lib/tahta-kurulum/uzak-yeni"
+
 echo "== Yeni katılan tahta (2.9.1): hemen listeye girer, eski paketin sistem güncellemesi atlanır =="
 D="$KOK/fs/durum-nimetullah--tahta-6a-abc123.json"; YENI="$KOK/var/lib/tahta-kurulum/uzak-yeni"; US="$KOK/var/lib/tahta-kurulum/uzak-surum"
 printf '{"okul":"nimetullah","anahtar":"%s","tahta":"tahta-6a-abc123"}' "$ACIK" > "$KOK/etc/tahta-ayar/uzak.json"

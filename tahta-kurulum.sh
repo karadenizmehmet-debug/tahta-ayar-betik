@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.10.0"
+SURUM="2.11.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -39,6 +39,7 @@ SURUM="2.10.0"
 #                                                   2.9.0: uzaktan başlatma (Wake-on-LAN) ayarı ve imzalı "wol" zili de burada.
 #                                                   2.10.0: imzalı "guc" zili tahtayı kapatır ya da yeniden başlatır.
 #   tahta-ayar --guc=kapat|yeniden-baslat        -> 2.10.0: ekranda geri sayar, süre dolunca kapatır / yeniden başlatır
+#   tahta-ayar --guc=kilit-kur                   -> 2.11.0: geri sayar, tahtada bekleyen paketten (depo) Kilit-Pano'yu kurar
 #   tahta-ayar --servis-esitle                   -> 2.7.0: uzaktan yönetim servislerini düzeltir (betik yenilenince)
 #   tahta-ayar --sistem-guncelle                 -> yalnız Pardus/ETAP güncellemesi (2.4.0); JSON'da
 #                                                   paket_sayisi ve yeniden_baslat alanları
@@ -2082,7 +2083,7 @@ for arg in "$@"; do
     --cek) MOD="cek"; MOD_VERILDI=1 ;;
     --dinle) MOD="dinle"; MOD_VERILDI=1 ;;
     --servis-esitle) MOD="servis-esitle"; MOD_VERILDI=1 ;;
-    --guc=kapat|--guc=yeniden-baslat) MOD="guc"; MOD_VERILDI=1; GUC_ISLEM="${arg#*=}" ;;
+    --guc=kapat|--guc=yeniden-baslat|--guc=kilit-kur) MOD="guc"; MOD_VERILDI=1; GUC_ISLEM="${arg#*=}" ;;
     --guc=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --sistem-guncelle) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1; SISTEM_GUNCELLE=1 ;;
     --durum) MOD="durum"; MOD_VERILDI=1 ;;
@@ -2220,6 +2221,8 @@ ZIL_GUNLUK_SINIR=300
 ZIL_KOK_VARSAYILAN="https://ppng.io/"
 # "Açılışta" seçilen sistem güncellemesi zil ile gelince burada bekler, bir sonraki açılışta yapılır.
 SISTEM_BEKLEYEN="$DURUM_DIZIN/uzak-sistem-bekleyen"
+# 2.11.0: tahtada bekleyen Kilit-Pano kurulum paketi (USB kurulumu ya da kilidin kaldir.sh --depola'sı koyar)
+KILIT_DEPO="/var/lib/tahta-kilit-depo"
 # 2.9.1: tahta uzaktan yönetime yeni katıldı (yeni kurulum ya da kilidin kaldırılması). İlk --cek bunu görünce tahtayı hemen
 # panel listesine yazar ve katılmadan önce gönderilmiş paketlerin sistem güncellemesini atlar.
 UZAK_YENI="$DURUM_DIZIN/uzak-yeni"
@@ -2928,6 +2931,7 @@ if [ "$MOD" = "guc" ]; then
   if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: kapatma kilit panelinden yapılır."; exit 0; fi
   [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --guc root ister."; exit 1; }
   GUC_SURE="${TAHTA_TEST_GUC_SURE:-60}"
+  mkdir -p "$(dirname "$KOK$KAYIT_DOSYA")"
   if [ -z "$KOK" ]; then
     G_ISLEM="$GUC_ISLEM" G_SURE="$GUC_SURE" python3 - <<'PY' &
 import os, pwd, subprocess, sys
@@ -2947,7 +2951,7 @@ b = Gtk.Label(); b.get_style_context().add_class("baslik")
 a = Gtk.Label(label="Lütfen çalışmanızı kaydedin."); a.get_style_context().add_class("alt")
 k.pack_start(b, False, False, 0); k.pack_start(a, False, False, 0); w.add(k)
 def yaz():
-    b.set_text("Tahta %d saniye sonra %s" % (max(0, round(son - time.time())), "kapanacak" if is_ == "kapat" else "yeniden başlatılacak"))
+    b.set_text("Tahta %d saniye sonra %s" % (max(0, round(son - time.time())), {"kapat": "kapanacak", "kilit-kur": "kilitlenecek"}.get(is_, "yeniden başlatılacak")))
     return True
 yaz(); w.show_all(); GLib.timeout_add(500, yaz); Gtk.main()
 """
@@ -2974,6 +2978,28 @@ PY
     exit 1
   fi
   echo "$(date '+%d.%m.%Y %H:%M:%S') [OK] Panelden $GUC_ISLEM isteği uygulanıyor." | tee -a "$KOK$KAYIT_DOSYA"
+  if [ "$GUC_ISLEM" = "kilit-kur" ]; then
+    # Depodaki kur.sh kilidi kurar; tahta paneldeki kimliğini korur. Kimlik okulla başlamalı (t-... -> <okul>-t-...).
+    IFS=$'\t' read -r G_OKUL G_ANAHTAR G_TAHTA < <(python3 -c 'import json,sys
+u = json.load(open(sys.argv[1], encoding="utf-8")); print("\t".join(str(u.get(k) or "") for k in ("okul", "anahtar", "tahta")))' "$KOK$UZAK_AYAR")
+    if [ -z "$G_OKUL" ] || [ -z "$G_ANAHTAR" ] || [ -z "$G_TAHTA" ]; then echo "[HATA] uzak.json eksik, kilit kurulmadı." | tee -a "$KOK$KAYIT_DOSYA"; exit 1; fi
+    case "$G_TAHTA" in "$G_OKUL"-*) ;; *) G_TAHTA="$G_OKUL-$G_TAHTA" ;; esac
+    if [ -n "$KOK" ]; then export TAHTA_KILIT_KOK="$KOK" KURU_SISTEM=1; fi
+    export KURULUM_BILGI_KLASOR="$KOK$DURUM_DIZIN"
+    if bash "$KOK$KILIT_DEPO/kur.sh" --evet --okul "$G_OKUL" --panel-acik "$G_ANAHTAR" --tahta-id "$G_TAHTA" >> "$KOK$KAYIT_DOSYA" 2>&1; then
+      # Betik yönetilen moda geçer: kendi dinleyicisi ve açılış servisi kapanır
+      bash "$KOK$KURULU_YOL" --esitle=panel >/dev/null 2>&1
+      echo "$(date '+%d.%m.%Y %H:%M:%S') [OK] Kilit-Pano kuruldu." | tee -a "$KOK$KAYIT_DOSYA"
+      exit 0
+    fi
+    # Yarım kurulum bırakılmaz: geri alınır, tahta betikli hâliyle ve aynı kimlikle sürer
+    G_YEDEK="$(cat "$KOK$UZAK_AYAR")"
+    [ -f "$KOK$KILIT_DEPO/kaldir.sh" ] && bash "$KOK$KILIT_DEPO/kaldir.sh" --evet >> "$KOK$KAYIT_DOSYA" 2>&1
+    printf '%s\n' "$G_YEDEK" > "$KOK$UZAK_AYAR"
+    bash "$KOK$KURULU_YOL" --esitle=panel >/dev/null 2>&1
+    echo "$(date '+%d.%m.%Y %H:%M:%S') [HATA] Kilit-Pano kurulamadı, geri alındı. Ayrıntı bu dosyada." | tee -a "$KOK$KAYIT_DOSYA"
+    exit 1
+  fi
   [ "$GUC_ISLEM" = "kapat" ] && GUC_KOMUT=poweroff || GUC_KOMUT=reboot
   if [ -n "$KOK" ]; then echo "$GUC_KOMUT" >> "$KOK/guc-komut"; exit 0; fi
   systemctl "$GUC_KOMUT"
@@ -2990,7 +3016,7 @@ fi
 uzak_wol() {
   local mesgul=0
   is_suruyor && mesgul=1
-  W_MESGUL="$mesgul" W_KURULU="$KURULU_YOL" W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
+  W_DEPO="$KOK$KILIT_DEPO" W_MESGUL="$mesgul" W_KURULU="$KURULU_YOL" W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
 import array, base64, fcntl, ipaddress, json, os, re, socket, struct, subprocess, sys, tempfile, time
 e = os.environ
 KOK = e["W_KOK"]
@@ -3095,7 +3121,7 @@ try:
     if g.get("t") not in ("betik-wol", "betik-guc") or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
         red("bu tahta için değil")
     guc = g.get("islem") if g["t"] == "betik-guc" else None
-    if g["t"] == "betik-guc" and guc not in ("kapat", "yeniden-baslat"):
+    if g["t"] == "betik-guc" and guc not in ("kapat", "yeniden-baslat", "kilit-kur"):
         red("bozuk istek")
     macler, yanit, zaman = [] if guc else g.get("macler"), g.get("yanit"), g.get("zaman")
     if not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
@@ -3115,6 +3141,14 @@ with open(e["W_GORULEN"] + ".yeni", "w", encoding="utf-8") as f:
     json.dump((gorulen + [[yanit, zaman]])[-100:], f)
 os.replace(e["W_GORULEN"] + ".yeni", e["W_GORULEN"])
 
+def depo_surum():
+    # Yarım depo sayılmaz: kur.sh ve Electron da yerinde olmalı
+    d = e["W_DEPO"]
+    try:
+        v = json.loads(oku(d + "/kaynak/package.json")).get("version")
+    except ValueError:
+        return None
+    return v if isinstance(v, str) and re.fullmatch(r"\d+\.\d+\.\d+", v) and os.path.isfile(d + "/kur.sh") and os.path.isfile(d + "/electron/electron") else None
 def yanitla(d):
     subprocess.run(["curl", "-sS", "-f", "--max-time", "10", "--data-binary", json.dumps(d), e["W_ZIL"] + "tahta-ayar-yanit/" + yanit], capture_output=True)
 if guc:
@@ -3123,6 +3157,8 @@ if guc:
         sonuc = "saat"
     elif e["W_MESGUL"] == "1":
         sonuc = "mesgul"
+    elif guc == "kilit-kur" and not depo_surum():
+        sonuc = "depo-yok"
     elif KOK:
         with open(KOK + "/guc-giden", "a") as f:
             f.write(guc + "\n")
@@ -3159,7 +3195,7 @@ if macler and ag:
         print("[OK] %d tahtaya uyandırma paketi gönderildi." % sayi)
     except OSError as x:
         print("[UYARI] Uyandırma paketi gönderilemedi: %s" % x)
-yanitla({"mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi})
+yanitla({"mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
 PY
 }
 
@@ -3731,6 +3767,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
     rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$KURULUM_YOLU_DOSYA"
+    rm -rf "$KOK$KILIT_DEPO"
     rm -rf /run/tahta-ayar
     systemctl daemon-reload
     echo "[OK] Tahtaya kurulu araç, otomatik güncelleme ve uzaktan yönetim kaldırıldı."
