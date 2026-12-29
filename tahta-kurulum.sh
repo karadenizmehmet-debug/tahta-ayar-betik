@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.17.0"
+SURUM="2.18.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2365,6 +2365,7 @@ yonetilen_mi() { [ -d "$KOK$KILIT_DIZIN" ]; }
 # Kilitsiz okul: panelden okul paketi çekme (2.5.0)
 UZAK_AYAR="$AYAR_DIZIN/uzak.json"
 UZAK_SURUM="$DURUM_DIZIN/uzak-surum"
+SISTEM_YUZDE="/run/tahta-ayar/sistem-yuzde"
 # Bu tahtaya özel paketin sürümü (2.6.0)
 UZAK_TAHTA_SURUM="$DURUM_DIZIN/uzak-tahta-surum"
 SON_CEK="$DURUM_DIZIN/son-cek.json"
@@ -3121,7 +3122,7 @@ if duzen_belge:
 BILDIRIM_DIZIN = (e.get("C_KOK") or "") + "/run/tahta-ayar"
 BILDIRIM_DURUM = BILDIRIM_DIZIN + "/bildirim.json"
 BILDIRIM_PENCERE = r'''
-import json, sys, time, gi
+import json, os, sys, time, gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib, Gdk
 YOL = sys.argv[1]
@@ -3131,6 +3132,8 @@ window { background: transparent; }
 .baslik { color: #ffffff; font-size: 30px; font-weight: 600; }
 .alt { color: #c8d6e8; font-size: 20px; }
 spinner { color: #ffffff; }
+progressbar trough { background: #34537c; border: none; border-radius: 5px; min-height: 10px; }
+progressbar progress { background: #ffffff; border: none; border-radius: 5px; min-height: 10px; }
 .kart.bitti { background: #1f7a4d; }
 .kart.hata { background: #9b2c2c; }
 """
@@ -3144,9 +3147,20 @@ kart = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10); kart.get_style
 ust = Gtk.Box(spacing=18); don = Gtk.Spinner(); don.set_size_request(40, 40); don.start()
 b = Gtk.Label(label="Tahta güncelleniyor"); b.get_style_context().add_class("baslik"); ust.set_halign(Gtk.Align.CENTER)
 ust.pack_start(don, False, False, 0); ust.pack_start(b, False, False, 0)
-a = Gtk.Label(label="Lütfen bekleyiniz, birkaç dakika sürebilir."); a.get_style_context().add_class("alt"); a.set_xalign(0.5); a.set_justify(Gtk.Justification.CENTER)
+a = Gtk.Label(label="Lütfen tahtayı kapatmayınız. Birkaç dakika sürebilir."); a.get_style_context().add_class("alt"); a.set_xalign(0.5); a.set_justify(Gtk.Justification.CENTER)
 kart.pack_start(ust, False, False, 0); kart.pack_start(a, False, False, 0)
+c = Gtk.ProgressBar(); c.set_no_show_all(True); c.set_margin_top(8); kart.pack_start(c, False, False, 0)
 w.add(kart); w.show_all()
+# Sistem güncellemesinin yüzdesi (2.18.0); dosya yoksa çubuk görünmez
+def yuzde():
+    try:
+        y = int(open(os.path.join(os.path.dirname(YOL), "sistem-yuzde")).read(8))
+    except (OSError, ValueError):
+        y = None
+    c.set_visible(y is not None)
+    b.set_text("Tahta güncelleniyor" + (" · %" + str(y) if y is not None else ""))
+    if y is not None:
+        c.set_fraction(min(max(y, 0), 100) / 100)
 bas = time.time(); bitti = [False]
 def bak():
     try:
@@ -3157,7 +3171,7 @@ def bak():
         return False
     if d.get("durum") in ("bitti", "hata") or time.time() - bas > 5 * 3600:
         bitti[0] = True
-        don.stop(); don.hide()
+        don.stop(); don.hide(); c.hide()
         ok = d.get("durum") == "bitti"
         kart.get_style_context().add_class("bitti" if ok else "hata")
         b.set_text("Güncelleme bitti" if ok else "Güncelleme tamamlanamadı")
@@ -3167,6 +3181,7 @@ def bak():
         return False
     if d.get("yazi"):
         a.set_text(d["yazi"])
+    yuzde()
     return True
 GLib.timeout_add(1000, bak)
 Gtk.main()
@@ -3219,6 +3234,11 @@ def bildirim_bekle():
         except subprocess.TimeoutExpired:
             pass
 def bildirim(durum, yazi=""):
+    if durum == "suruyor":
+        try:
+            os.remove(BILDIRIM_DIZIN + "/sistem-yuzde")   # önceki güncellemeden kalan
+        except OSError:
+            pass
     if e.get("C_KOK"):
         # Testte yalnız durum dosyası yazılır
         os.makedirs(BILDIRIM_DIZIN, exist_ok=True)
@@ -3455,7 +3475,7 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
         if not g.get("betik"):
             continue
     yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem") or g.get("duzen") or g.get("otoGiris"))
-    bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
+    bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen tahtayı kapatmayınız. Birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen tahtayı kapatmayınız.\nSistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     uygula(g, alan, on)
 
@@ -3472,11 +3492,18 @@ if yeni_duzen and not os.path.exists(e["C_DUZEN"]):
 # Zil çalışmasında bırakılan sistem güncellemesi: açılışta yapılır (bu açılışta bir paket zaten yaptıysa dosya silinmiştir).
 if not ZIL and os.path.exists(BEKLEYEN):
     gunluk("== Bekleyen sistem güncellemesi yapılıyor ==")
-    bildirim("suruyor", "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
+    bildirim("suruyor", "Lütfen tahtayı kapatmayınız.\nSistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     sistem_guncelle()
 
 if not is_yapildi:
+    # Katılırken atlanan eski paket panelde "bekliyor" görünmesin: sürümü bildirilir (2.18.0)
+    if katildi is not None and okul_surum + tahta_surum > 0:
+        try:
+            gonder({"okul": okul, "tahta": tahta, "ad": socket.gethostname()[:60], "betik": betik_surumu()[:20], "paket": okul_surum, "tahtaPaket": tahta_surum,
+                    "sonuc": "tamam", "ozet": "tahta panele katıldı", "paketSayisi": -1, "yenidenBaslat": False, "zaman": int(time.time() * 1000), "sureSn": 0})
+        except Exception as x:
+            gunluk("[UYARI] Paket sürümü panele yazılamadı: " + str(x)[:120])
     sys.exit(1 if bozuk else 0)
 
 sonuc = "hata" if hatalar else ("uyari" if uyarilar else "tamam")
@@ -3630,7 +3657,7 @@ fi
 uzak_wol() {
   local mesgul=0
   is_suruyor && mesgul=1
-  W_DEPO="$KOK$KILIT_DEPO" W_MESGUL="$mesgul" W_KURULU="$KURULU_YOL" W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
+  W_SON="$KOK$SON_CEK" W_YUZDE="$KOK$SISTEM_YUZDE" W_DEPO="$KOK$KILIT_DEPO" W_MESGUL="$mesgul" W_KURULU="$KURULU_YOL" W_ZARF="${1:-}" W_KOK="$KOK" W_AYAR="$KOK$UZAK_AYAR" W_GORULEN="$KOK$DURUM_DIZIN/wol-gorulen.json" W_ZIL="${ZIL_ADRES%%tahta-ayar/*}" python3 - <<'PY'
 import array, base64, fcntl, ipaddress, json, os, re, socket, struct, subprocess, sys, tempfile, time
 e = os.environ
 KOK = e["W_KOK"]
@@ -3732,12 +3759,17 @@ try:
     g = zarf["govde"]
     if not isinstance(g, dict) or not imza_dogru(g, zarf["imza"], ayar["anahtar"]):
         red("imza tutmadı")
-    if g.get("t") not in ("betik-wol", "betik-guc") or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
+    if g.get("t") not in ("betik-wol", "betik-guc", "betik-mesaj") or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
         red("bu tahta için değil")
     guc = g.get("islem") if g["t"] == "betik-guc" else None
     if g["t"] == "betik-guc" and guc not in ("kapat", "yeniden-baslat", "kilit-kur"):
         red("bozuk istek")
-    macler, yanit, zaman = [] if guc else g.get("macler"), g.get("yanit"), g.get("zaman")
+    mesaj = None
+    if g["t"] == "betik-mesaj":
+        mesaj = g.get("metin")
+        if not isinstance(mesaj, str) or not mesaj.strip() or len(mesaj) > 1000:
+            red("bozuk istek")
+    macler, yanit, zaman = [] if guc or mesaj else g.get("macler"), g.get("yanit"), g.get("zaman")
     if not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
             or not isinstance(macler, list) or len(macler) > 40 or not all(isinstance(m, str) and MAC.fullmatch(m) and m != "00:00:00:00:00:00" for m in macler):
         red("bozuk istek")
@@ -3765,6 +3797,66 @@ def depo_surum():
     return v if isinstance(v, str) and re.fullmatch(r"\d+\.\d+\.\d+", v) and os.path.isfile(d + "/kur.sh") and os.path.isfile(d + "/electron/electron") else None
 def yanitla(d):
     subprocess.run(["curl", "-sS", "-f", "--max-time", "10", "--data-binary", json.dumps(d), e["W_ZIL"] + "tahta-ayar-yanit/" + yanit], capture_output=True)
+# Panelden mesaj (2.18.0): açık oturumun ekranında 15 sn görünür. Pencere ayrı birimde çalışır (dinleyicinin bellek sınırına girmez).
+MESAJ_PENCERE = r"""
+import json, sys, textwrap, gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+p = Gtk.CssProvider()
+p.load_from_data(b"window { background: transparent; } .kart { background: #1e3a5f; border-radius: 18px; padding: 34px 48px; } .ust { color: #c8d6e8; font-size: 20px; } .metin { color: #ffffff; font-size: 34px; font-weight: 600; } .uzun { font-size: 24px; }")
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+w = Gtk.Window(type=Gtk.WindowType.POPUP); w.set_keep_above(True); w.set_position(Gtk.WindowPosition.CENTER)
+g = w.get_screen().get_rgba_visual()
+if g: w.set_visual(g); w.set_app_paintable(True)
+k = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12); k.get_style_context().add_class("kart")
+u = Gtk.Label(label="Mesaj"); u.get_style_context().add_class("ust")
+# Satırlar burada bölünür: GTK'nın kendi sarması kartı ekran boyunca uzatıyor
+def bol(n):
+    return [y for x in d["metin"].split("\n") for y in (textwrap.wrap(x, n) or [""])]
+uzun = len(bol(42)) > 8
+m = Gtk.Label(label="\n".join(bol(60 if uzun else 42)[:20])); m.get_style_context().add_class("metin"); m.set_justify(Gtk.Justification.CENTER)
+if uzun: m.get_style_context().add_class("uzun")
+k.pack_start(u, False, False, 0); k.pack_start(m, False, False, 0); w.add(k); w.show_all()
+GLib.timeout_add_seconds(int(d["sn"]), Gtk.main_quit); Gtk.main()
+"""
+def oturum():
+    import pwd
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            uid = os.stat("/proc/" + pid).st_uid
+            if uid < 1000 or uid == 65534:
+                continue
+            ort = dict(x.split("=", 1) for x in open("/proc/%s/environ" % pid, "rb").read().decode("utf-8", "replace").split("\0") if "=" in x)
+            kul = pwd.getpwuid(uid)
+        except (OSError, ValueError, KeyError):
+            continue
+        if ort.get("DISPLAY"):
+            return kul.pw_name, ort["DISPLAY"], ort.get("XAUTHORITY") or os.path.join(kul.pw_dir, ".Xauthority")
+    return None
+def mesaj_goster(metin):
+    d = KOK + "/run/tahta-ayar"
+    os.makedirs(d, exist_ok=True)
+    for ad, ic in (("mesaj.json", json.dumps({"metin": metin, "sn": 15}, ensure_ascii=False)), ("mesaj.py", MESAJ_PENCERE)):
+        with open(d + "/" + ad, "w", encoding="utf-8") as f:
+            f.write(ic)
+        os.chmod(d + "/" + ad, 0o644)
+    if KOK:
+        return "tamam"
+    o = oturum()
+    if not o:
+        return "oturum-yok"
+    subprocess.run(["systemctl", "stop", "tahta-ayar-mesaj.service"], capture_output=True)   # öncekinin yerine geçer
+    r = subprocess.run(["systemd-run", "--quiet", "--collect", "--unit=tahta-ayar-mesaj", "runuser", "-u", o[0], "--", "env",
+                        "DISPLAY=" + o[1], "XAUTHORITY=" + o[2], "python3", d + "/mesaj.py", d + "/mesaj.json"], capture_output=True)
+    time.sleep(1.5)
+    acik = subprocess.run(["systemctl", "is-active", "--quiet", "tahta-ayar-mesaj.service"]).returncode == 0
+    return "tamam" if r.returncode == 0 and acik else "hata"
+if mesaj:
+    sonuc = "saat" if abs(time.time() * 1000 - zaman) > 600000 else mesaj_goster(mesaj.strip())
+    print("[BİLGİ] Panelden mesaj: %s." % sonuc)
+    yanitla({"mesaj": sonuc})
+    sys.exit(0)
 if guc:
     # Yakalanıp saklanmış eski istek tahtayı sonradan kapatmasın: istek tahtanın saatine göre en çok 10 dakikalık olmalı.
     if abs(time.time() * 1000 - zaman) > 600000:
@@ -3809,7 +3901,18 @@ if macler and ag:
         print("[OK] %d tahtaya uyandırma paketi gönderildi." % sayi)
     except OSError as x:
         print("[UYARI] Uyandırma paketi gönderilemedi: %s" % x)
-yanitla({"mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
+# 2.18.0: panelde "uygulanıyor %45 / bitti" için işin durumu da döner (Firestore okuması gerekmez)
+def is_durumu():
+    try:
+        s = json.loads(oku(e["W_SON"]) or "{}")
+    except ValueError:
+        s = {}
+    y = oku(e["W_YUZDE"])
+    def sayi_mi(v):
+        return v if type(v) is int else None
+    return {"suruyor": e["W_MESGUL"] == "1", "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
+            "paket": sayi_mi(s.get("paket")), "tahtaPaket": sayi_mi(s.get("tahtaPaket"))}
+yanitla({"is": is_durumu(), "mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
 PY
 }
 
@@ -3852,6 +3955,7 @@ PY
           echo "[BİLGİ] Zil geldi, paket okunuyor." ;;
         "wol "*) uzak_wol "${cevap#wol }" ;;
         "guc "*) uzak_wol "${cevap#guc }" ;;
+        "mesaj "*) uzak_wol "${cevap#mesaj }" ;;
       esac
       sleep 1
     elif [ $k -eq 28 ]; then
@@ -4560,7 +4664,33 @@ fi
 # ETAP bileşenleri) de kurulur. Önce deneme yapılır; önemli bir paket kaldırılacaksa
 # full-upgrade yapılmaz, yalnız güvenli kısım (upgrade) kurulur.
 KORUNAN_PAKETLER='^(lightdm|lightdm-.*|eta-.*|pardus-.*|xserver-xorg|xserver-xorg-core|xorg|python3|python3-gi|nodejs|network-manager|systemd|sudo|google-chrome-stable|firefox|firefox-esr)$'
+# Yüzde (2.18.0): apt durumunu düz dosyaya yazar, arkadaki okuyucu yüzdeyi $SISTEM_YUZDE'ye çevirir (karttan okunur).
+# Boru kullanılmaz: okuyucu ölse de apt kurulumun ortasında kesilmez. İndirme 0-40, kurulum 40-99.
+apt_yuzdeli() {
+  local d kod okuyucu
+  if ! d="$(mktemp)"; then apt-get "$@"; return; fi
+  mkdir -p "$(dirname "$KOK$SISTEM_YUZDE")"
+  ( son=-1
+    while :; do
+      y="$(tail -c 8192 "$d" 2>/dev/null | LC_ALL=C awk -F: '
+        /^(dlstatus|pmstatus):/ { for (i = 3; i <= NF; i++) if ($i ~ /^[0-9]+([.,][0-9]+)?$/) { v = int($i); y = ($1 == "dlstatus") ? int(v * 0.4) : 40 + int(v * 0.6); if (y > 99) y = 99; break } }
+        END { if (y != "") print y }')"
+      if [ -n "$y" ] && [ "$y" -gt "$son" ]; then son="$y"; printf '%s\n' "$y" > "$KOK$SISTEM_YUZDE.yeni" && chmod 644 "$KOK$SISTEM_YUZDE.yeni" && mv -f "$KOK$SISTEM_YUZDE.yeni" "$KOK$SISTEM_YUZDE"; fi
+      sleep "${TAHTA_TEST_YUZDE_ARA:-2}"
+    done ) >/dev/null 2>&1 &
+  okuyucu=$!
+  apt-get -o APT::Status-Fd=9 "$@" 9>>"$d"; kod=$?
+  kill "$okuyucu" 2>/dev/null; wait "$okuyucu" 2>/dev/null
+  rm -f "$d" "$KOK$SISTEM_YUZDE.yeni"
+  return $kod
+}
 sistem_guncelle() {
+  rm -f "$KOK$SISTEM_YUZDE"
+  sistem_guncelle_yap; local kod=$?
+  [ -f "$KOK$SISTEM_YUZDE" ] && echo 100 > "$KOK$SISTEM_YUZDE"   # yeni iş başlarken silinir
+  return $kod
+}
+sistem_guncelle_yap() {
   export DEBIAN_FRONTEND=noninteractive
   local APT_SEC=(-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -o DPkg::Lock::Timeout=300)
   local yarim kaldirilacak sayi fp t0=$SECONDS t1
@@ -4591,10 +4721,10 @@ sistem_guncelle() {
   elif [ -n "$kaldirilacak" ]; then
     echo "[UYARI] Tam güncelleme şu önemli paketleri kaldıracaktı, yapılmadı: $(echo $kaldirilacak)"
     echo "[...] Yalnız güvenli güncellemeler kuruluyor..."
-    apt-get "${APT_SEC[@]}" upgrade || echo "[UYARI] Güncelleme başarısız, diğer ayarlara devam ediliyor."
+    apt_yuzdeli "${APT_SEC[@]}" upgrade || echo "[UYARI] Güncelleme başarısız, diğer ayarlara devam ediliyor."
   else
     echo "[...] $sayi Pardus/ETAP güncellemesi kuruluyor, birkaç dakika sürebilir..."
-    if ! apt-get "${APT_SEC[@]}" full-upgrade; then
+    if ! apt_yuzdeli "${APT_SEC[@]}" full-upgrade; then
       echo "[UYARI] Güncelleme hata verdi, onarılıyor (apt install -f, dpkg --configure -a)..."
       apt-get "${APT_SEC[@]}" install -f
       dpkg --configure -a

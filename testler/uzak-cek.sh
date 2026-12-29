@@ -10,7 +10,7 @@ PANO="${DIGITALPANO:-$DEPO/../digitalpano}"
 [ -f "$PANO/src/tahta/imza.js" ] || { echo "digitalpano bulunamadı: DIGITALPANO=... verin"; exit 1; }
 KOK="$(mktemp -d)"; SUNUCU=""
 trap '[ -n "$SUNUCU" ] && kill $SUNUCU 2>/dev/null; [ -n "${TUT:-}" ] || rm -rf "$KOK"' EXIT
-export TAHTA_TEST_KOK="$KOK" TAHTA_TEST_BEKLE=0
+export TAHTA_TEST_KOK="$KOK" TAHTA_TEST_BEKLE=0 TAHTA_TEST_YUZDE_ARA=0.1
 GECTI=0; KALDI=0
 dogrula() { if eval "$2"; then echo "  [GEÇTİ] $1"; GECTI=$((GECTI+1)); else echo "  [KALDI] $1"; KALDI=$((KALDI+1)); fi; }
 alan() { python3 -c 'import json,sys
@@ -76,7 +76,7 @@ SIMDI="$(sed -n 's/^SURUM="\(.*\)"$/\1/p' "$BETIK" | head -1)"
 SONRAKI="$(echo "$SIMDI" | awk -F. '{print $1"."$2"."$3+1}')"; SONRAKI2="$(echo "$SIMDI" | awk -F. '{print $1"."$2"."$3+2}')"
 oz() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['fields'][sys.argv[2]].get('stringValue') or json.load(open(sys.argv[1]))['fields'][sys.argv[2]].get('integerValue'))" "$1" "$2"; }
 SAHTE="$KOK/sahte-bin"; mkdir -p "$SAHTE"
-printf '#!/bin/bash\ncase " $* " in *" -s "*) echo "Inst eta-ornek (1)";; esac\nexit 0\n' > "$SAHTE/apt-get"
+printf '#!/bin/bash\ncase " $* " in *" -s "*) echo "Inst eta-ornek (1)";; *Status-Fd=9*) echo "dlstatus:1:100:x" >&9; echo "pmstatus:eta-ornek:amd64:50.0000:Kuruluyor" >&9; sleep 0.5; cat "$TAHTA_TEST_KOK/run/tahta-ayar/sistem-yuzde" > "$TAHTA_TEST_KOK/yuzde-ara" 2>/dev/null;; esac\nexit 0\n' > "$SAHTE/apt-get"
 printf '#!/bin/bash\nexit 0\n' > "$SAHTE/dpkg"; chmod +x "$SAHTE"/*
 export PATH="$SAHTE:$PATH"
 KURULU="$KOK/usr/local/bin/tahta-ayar"
@@ -113,6 +113,7 @@ dogrula "durum panele yazıldı" '[ -f "$D" ]'
 dogrula "sonuç tamam ya da uyarı" 'grep -qE "\"stringValue\": \"(tamam|uyari)\"" "$D"'
 dogrula "paket 1, 1 sistem paketi" 'grep -q "\"paket\": {\"integerValue\": \"1\"}" "$D" && grep -q "\"paketSayisi\": {\"integerValue\": \"1\"}" "$D"'
 dogrula "özet: yer imleri, ayarlar, sistem güncellemesi yapıldı" '[ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"fields\"][\"ozet\"][\"stringValue\"])" "$D")" = "yer imleri · ayarlar · sistem güncellemesi" ]'
+dogrula "sistem güncellemesinin yüzdesi yazılır, bitince 100 (2.18.0)" '[ "$(cat "$KOK/yuzde-ara")" = 70 ] && [ "$(cat "$KOK/run/tahta-ayar/sistem-yuzde")" = 100 ]'
 dogrula "uzak-surum 1" '[ "$(cat "$KOK/var/lib/tahta-kurulum/uzak-surum")" = 1 ]'
 cp "$D" "$KOK/d3.json"; rm -f "$D"
 bash "$KURULU" --cek >/dev/null
@@ -331,6 +332,7 @@ dogrula "kart açılışta ayarlanır, NetworkManager'a bir kez yazılır" '[ "$
 : > "$KOK/fs/okuma"
 Y="$(wolzil "{$KIM,\"zaman\":$T0}")"; dinle
 dogrula "bilgi isteği: MAC, ağ ve sonuç yanıt kutusuna yazılır" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mac)" = 00:09:df:91:4a:40 ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" ip)" = 10.42.46.244/26 ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" wol)" = acik ] && [ ! -f "$KOK/wol-giden" ]'
+dogrula "yanıtta iş durumu: sürmüyor, son uygulanan paket (2.18.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.suruyor)" = false ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.paket)" = "$(alan "$KOK/var/lib/tahta-kurulum/son-cek.json" paket)" ]'
 Y="$(wolzil "{$KIM,\"zaman\":$((T0+1000)),\"macler\":[\"00:09:df:91:4a:41\",\"00:09:df:91:4a:42\"]}")"; cp "$KOK/fs/zil" "$KOK/eski-zil"; dinle
 dogrula "uyandırma paketi yayın adresine gider (2 tahta × 3)" '[ "$(grep -c "^10.42.46.255 ffffffffffff0009df914a4[12]" "$KOK/wol-giden")" = 6 ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" sayi)" = 2 ]'
 dogrula "Firestore okunmadı" '[ ! -s "$KOK/fs/okuma" ]'
@@ -377,6 +379,19 @@ dogrula "bir saat önceki istek kapatmaz" '[ "$(gsonuc "$Y")" = saat ] && [ "$(g
 TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=kapat >/dev/null; TAHTA_TEST_GUC_SURE=0 bash "$KURULU" --guc=yeniden-baslat >/dev/null
 dogrula "süre dolunca doğru komut çalışır" '[ "$(tr "\n" " " < "$KOK/guc-komut")" = "poweroff reboot " ]'
 
+echo "== Panelden mesaj (2.18.0) =="
+rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
+mesajzil() { (cd "$PANO" && G="$1" K="${2:-$GIZLI}" Z="$KOK/fs/zil" node --input-type=module -e "
+import { writeFileSync } from 'node:fs'
+import { mesajIstegi } from './src/tahta/betikOkul.js'
+const r = mesajIstegi(JSON.parse(process.env.G), process.env.K); writeFileSync(process.env.Z, r.govde); process.stdout.write(r.yanit)"); }
+Y="$(mesajzil "{$KIM,\"metin\":\"Çocuklar \\\"bahçeye\\\" \$HOME 👋\\nşimdi\"}")"; dinle
+dogrula "imzalı mesaj ekrana gider, panel sonucu alır" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mesaj)" = tamam ] && [ "$(alan "$KOK/run/tahta-ayar/mesaj.json" metin)" = "$(printf "Çocuklar \"bahçeye\" \$HOME 👋\nşimdi")" ]'
+rm -f "$KOK/run/tahta-ayar/mesaj.json"; mesajzil "{$KIM,\"metin\":\"sahte\"}" "$BASKA" >/dev/null; dinle
+dogrula "yanlış imzalı mesaj gösterilmez" '[ ! -f "$KOK/run/tahta-ayar/mesaj.json" ]'
+Y="$(mesajzil "{$KIM,\"metin\":\"eski\",\"zaman\":$(( ($(date +%s) - 1200) * 1000 ))}")"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"; dinle
+dogrula "20 dakika önceki mesaj gösterilmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mesaj)" = saat ] && [ ! -f "$KOK/run/tahta-ayar/mesaj.json" ]'
+
 echo "== Panelden kilit kurma (2.11.0) =="
 DEPO="$KOK/var/lib/tahta-kilit-depo"; rm -rf "$DEPO"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
 N0="$(grep -c . "$KOK/guc-giden")"
@@ -413,7 +428,7 @@ dogrula "kilit kaldırılınca işaret konur, eski bekleyen güncelleme silinir"
 ESKI_Z=$(( ($(date +%s) - 86400) * 1000 )); YENI_Z=$(( ($(date +%s) + 60) * 1000 ))
 paket "{\"okul\":\"nimetullah\",\"surum\":50,\"adimlar\":[],\"sistem\":true,\"zaman\":$ESKI_Z}"
 bash "$KURULU" --cek > "$KOK/cek-cikti"
-dogrula "yalnız eski sistem güncellemesi: tahta listede, güncelleme yapılmadı" '[ "$(oz "$D" ozet)" = "tahta panele katıldı" ] && grep -q "Paketin ayarları atlandı" "$KOK/cek-cikti" && [ "$(cat "$US")" = 50 ] && [ ! -f "$YENI" ]'
+dogrula "yalnız eski sistem güncellemesi: tahta listede, güncelleme yapılmadı" '[ "$(oz "$D" ozet)" = "tahta panele katıldı" ] && [ "$(oz "$D" paket)" = 50 ] && grep -q "Paketin ayarları atlandı" "$KOK/cek-cikti" && [ "$(cat "$US")" = 50 ] && [ ! -f "$YENI" ]'
 bash "$KURULU" --cek > "$KOK/cek-cikti"
 dogrula "sonraki açılışta yeniden uygulanmaz" 'grep -q "zaten uygulandı" "$KOK/cek-cikti"'
 : > "$YENI"; paket "{\"okul\":\"nimetullah\",\"surum\":51,\"adimlar\":[\"chrome\"],\"sistem\":true,\"zaman\":$ESKI_Z}"
