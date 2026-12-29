@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.11.0"
+SURUM="2.12.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -17,6 +17,9 @@ SURUM="2.11.0"
 #                                                    (kilit kurulu olsa da; uzaktan yönetim servisleri ve uzak.json dahil)
 #   bash tahta-kurulum.sh --fabrika               -> bu betiğin ayarları + masaüstü/görev
 #                                                    çubuğu ayarları ilk haline (yeniden başlatınca)
+#   bash tahta-kurulum.sh --duzen=kaydet          -> 2.12.0: ogretmen masaüstünün şimdiki simge düzenini kaydet,
+#                                                    her oturum açılışında geri yükle (kaydet-cubuk: görev çubuğuyla)
+#   bash tahta-kurulum.sh --duzen=sil             -> masaüstü düzenini sabitlemeyi bırak
 #   bash tahta-kurulum.sh --guncelle              -> yeni sürüm varsa indir, imzasını denetle, kur
 #   bash tahta-kurulum.sh --geri-al               -> kurulu aracı önceki sürüme döndür
 #   bash tahta-kurulum.sh --kanal=deneme|kararli  -> güncelleme kanalını seç
@@ -138,6 +141,7 @@ ADRESLER = ADRESLER.split()
 DURUM_DIZIN = "/var/lib/tahta-kurulum"
 # Panelin bu tahtaya verdiği ad (2.8.0, kilitsiz tahtada --cek yazar)
 PANEL_AD_DOSYA = os.path.join(DURUM_DIZIN, "panel-ad.json")
+DUZEN_DOSYA = os.path.join(DURUM_DIZIN, "masaustu-duzeni.json")
 # Betiğe yazılamazsa (salt okunur yer) listeler buraya yedeklenir
 AYAR_DOSYA = os.path.expanduser("~/.config/tahta-ayar/listeler.json")
 SECIM_DOSYA = os.path.expanduser("~/.config/tahta-ayar/secimler.json")
@@ -420,6 +424,7 @@ SIMGELER = {
     "uyari": '<path d="M12 4L2.8 19.500h18.400z"/><path d="M12 10v4.500M12 17h.01"/>',
     "bilgi": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
     "bilinmez": '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+    "masaustu": '<rect x="3" y="4" width="18" height="13" rx="1.5"/><path d="M9 21h6M12 17v4M7 8h2M7 12h2M12 8h2"/>',
     "bekle": '<circle cx="12" cy="12" r="8"/>',
     "sifirla": '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
 }
@@ -569,7 +574,7 @@ class Pencere(Gtk.Window):
         ana.pack_start(govde, True, True, 0)
         govde.pack_start(self.menu_yap(), False, False, 0)
         govde.pack_start(self.sayfalar, True, True, 0)
-        for ad, yap in (("kurulum", self.kurulum_sayfasi), ("listeler", self.listeler_sayfasi), ("durum", self.durum_sayfasi),
+        for ad, yap in (("kurulum", self.kurulum_sayfasi), ("listeler", self.listeler_sayfasi), ("masaustu", self.masaustu_sayfasi), ("durum", self.durum_sayfasi),
                         ("guncelleme", self.guncelleme_sayfasi), ("sifirla", self.sifirla_sayfasi)):
             self.sayfalar.add_named(yap(), ad)
         alt = sinif(Gtk.Box(), "durum-cubugu")
@@ -592,7 +597,7 @@ class Pencere(Gtk.Window):
         kart.pack_start(yazi(panel_adi() or socket.gethostname(), "ad", sar=True, genislik=14), False, False, 0)
         kart.pack_start(yazi(mod_yazisi(), "alt", sar=True, genislik=24), False, False, 0)
         k.pack_start(kart, False, False, 0)
-        for ad, etiket, simge in (("kurulum", "Kurulum", "kur"), ("listeler", "Listeler", "liste"), ("durum", "Durum", "durum"),
+        for ad, etiket, simge in (("kurulum", "Kurulum", "kur"), ("listeler", "Listeler", "liste"), ("masaustu", "Masaüstü", "masaustu"), ("durum", "Durum", "durum"),
                                   ("guncelleme", "Güncelleme", "yenile"), ("sifirla", "Sıfırla", "sifirla")):
             b = sinif(Gtk.Button(), "menu-oge")
             ic = Gtk.Box(spacing=12)
@@ -613,6 +618,8 @@ class Pencere(Gtk.Window):
             s.ayarla(s.ad, "vurgu" if a == ad else "yazi2")
         if ad == "durum" and not self.calisiyor:
             self.durum_yenile()
+        if ad == "masaustu":
+            self.duzen_goster()
 
     def sayfa_yap(self, baslik, aciklama=None, alt=None, kaydir=True):
         """Sayfa kalıbı: başlık, içerik, isteğe bağlı sabit alt çubuk. (dış kutu, içerik kutusu) döner."""
@@ -818,6 +825,61 @@ class Pencere(Gtk.Window):
             self.anasayfa.set_text(FABRIKA_ANASAYFA)
             self.listeleri_kaydet(goster=True)
 
+    # ---------------- Masaüstü (2.12.0) ----------------
+    def masaustu_sayfasi(self):
+        dis, ic = self.sayfa_yap("Masaüstü", "ogretmen masaüstündeki simgelerin yeri sabit kalsın. Kaydedilen düzen her oturum açılışında geri yüklenir.")
+        durum = Gtk.Box(spacing=12)
+        self.duzen_simge = Simge("bekle", "soluk")
+        durum.pack_start(self.duzen_simge, False, False, 0)
+        self.duzen_yazi = yazi("", "baslik", sar=True, genislik=70)
+        durum.pack_start(self.duzen_yazi, True, True, 0)
+        kaydet = Gtk.Box(spacing=16)
+        m = dikey(3)
+        m.pack_start(yazi("Şimdiki düzeni kaydet", "baslik"), False, False, 0)
+        m.pack_start(yazi("Önce ogretmen masaüstünde simgeleri istediğiniz gibi dizin. Simge kıpırdamıyorsa masaüstüne sağ tıklayıp "
+                          "otomatik düzenlemeyi kapatın.", "alt", sar=True, genislik=62), False, False, 0)
+        kaydet.pack_start(m, True, True, 0)
+        self.duzen_btn = dugme("Bu düzeni kaydet", self.duzen_kaydet, "ana")
+        self.duzen_btn.set_valign(Gtk.Align.CENTER)
+        kaydet.pack_end(self.duzen_btn, False, False, 0)
+        self.duzen_cubuk = Gtk.CheckButton()
+        c = dikey(1)
+        c.pack_start(yazi("Görev çubuğunu da sabitle", "baslik"), False, False, 0)
+        c.pack_start(yazi("Çubuğun yeri, boyu, düğmeleri ve sabitlenmiş uygulamalar", "alt", sar=True, genislik=62), False, False, 0)
+        self.duzen_cubuk.add(c)
+        d = json_dosya(DUZEN_DOSYA)
+        self.duzen_cubuk.set_active(bool(d.get("cubuk")))
+        birak = Gtk.Box(spacing=16)
+        m = dikey(3)
+        m.pack_start(yazi("Sabitlemeyi bırak", "baslik"), False, False, 0)
+        m.pack_start(yazi("Simgeler şimdiki yerinde kalır, açılışta geri yüklenmez.", "alt", sar=True, genislik=62), False, False, 0)
+        birak.pack_start(m, True, True, 0)
+        self.duzen_sil_btn = dugme("Bırak", self.duzen_sil)
+        self.duzen_sil_btn.set_valign(Gtk.Align.CENTER)
+        birak.pack_end(self.duzen_sil_btn, False, False, 0)
+        ic.pack_start(self.bolum("Durum", [durum]), False, False, 0)
+        ic.pack_start(self.bolum("Düzen", [self.duzen_cubuk, kaydet, birak]), False, False, 0)
+        ic.pack_start(yazi("Silinen kısayollar da geri gelir. Öğretmenlerin masaüstüne koyduğu dosyalar silinmez.", "ipucu", sar=True, genislik=80), False, False, 0)
+        self.duzen_goster()
+        return dis
+
+    def duzen_goster(self):
+        d = json_dosya(DUZEN_DOSYA)
+        self.duzen_sil_btn.set_sensitive(bool(d) and not self.calisiyor)
+        if not d:
+            self.duzen_simge.ayarla("bilinmez", "soluk")
+            self.duzen_yazi.set_text("Düzen kaydedilmemiş, simgeler serbest.")
+            return
+        self.duzen_simge.ayarla("tamam", "yesil")
+        self.duzen_yazi.set_text("Sabit: %d simge%s · %s" % (len(d.get("simgeler", {})) + len(d.get("sabit", {})), " ve görev çubuğu" if d.get("cubuk") else "",
+                                                             time.strftime("%d.%m.%Y %H:%M", time.localtime(d.get("zaman", 0)))))
+
+    def duzen_kaydet(self, _):
+        self.yetkili_calistir(["--duzen=" + ("kaydet-cubuk" if self.duzen_cubuk.get_active() else "kaydet")], bitince=self.duzen_goster)
+
+    def duzen_sil(self, _):
+        self.yetkili_calistir(["--duzen=sil"], bitince=self.duzen_goster)
+
     # ---------------- Durum ----------------
     def durum_sayfasi(self):
         alt = sinif(Gtk.Box(spacing=8), "alt-cubuk")
@@ -1017,6 +1079,9 @@ class Pencere(Gtk.Window):
             S.append((bilgi, "Son güncelleme", son))
         S.append((ok, "Yönetici parolası", "saklanmaz, pencere açıldıktan sonraki ilk işlemde sorulur"))
 
+        dz = json_dosya(DUZEN_DOSYA)
+        if dz:
+            S.append((ok, "Masaüstü düzeni", "sabit · %d simge%s" % (len(dz.get("simgeler", {})) + len(dz.get("sabit", {})), " + görev çubuğu" if dz.get("cubuk") else "")))
         if os.path.exists("/var/lib/tahta-kurulum/fabrika"):
             S.append((bilgi, "İlk açılış ayarlarına dönüş", "bekliyor, tahta yeniden başlayınca uygulanacak"))
         return S
@@ -1265,7 +1330,7 @@ class Pencere(Gtk.Window):
     def islem_baslat(self, argumanlar):
         mod = argumanlar[0].split("=")[0]
         self.i_kur = mod == "--kur"
-        baslik = {"--kur": "Ayarlar uygulanıyor", "--sifirla": "Ayarlar kaldırılıyor", "--fabrika": "İlk ayarlara dönülüyor",
+        baslik = {"--kur": "Ayarlar uygulanıyor", "--sifirla": "Ayarlar kaldırılıyor", "--fabrika": "İlk ayarlara dönülüyor", "--duzen": "Masaüstü düzeni işleniyor",
                   "--guncelle": "Araç güncelleniyor", "--geri-al": "Önceki sürüme dönülüyor", "--kanal": "Yayın kanalı değişiyor"}.get(mod, "İşlem sürüyor")
         self.i_baslik.set_text(baslik)
         self.i_simdi.set_text("Yönetici yetkisi alınıyor…" if os.getuid() else "Başlıyor…")
@@ -1427,8 +1492,9 @@ class Pencere(Gtk.Window):
         return False
 
     def dugmeler(self, acik):
-        for b in (self.kur_btn, self.sifirla_btn, self.fabrika_btn, self.geri_btn, self.kanal_kutu):
+        for b in (self.kur_btn, self.sifirla_btn, self.fabrika_btn, self.geri_btn, self.kanal_kutu, self.duzen_btn):
             b.set_sensitive(acik)
+        self.duzen_sil_btn.set_sensitive(acik and os.path.exists(DUZEN_DOSYA))
         if not acik:
             self.guncelle_btn.set_sensitive(False)
 
@@ -2075,6 +2141,7 @@ PANEL_ADIMLARI="chrome firefox varsayilan klasor temizlik saat"
 SISTEM_GUNCELLE=0
 GUNCELLENEN=0
 GUC_ISLEM=""
+DUZEN_ISLEM=""
 PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
@@ -2093,6 +2160,8 @@ for arg in "$@"; do
     --sifirla=fabrika) MOD="fabrika"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --sifirla=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --fabrika) MOD="fabrika"; MOD_VERILDI=1 ;;
+    --duzen=kaydet|--duzen=kaydet-cubuk|--duzen=sil) MOD="duzen"; MOD_VERILDI=1; DUZEN_ISLEM="${arg#*=}" ;;
+    --duzen=*) MOD="gecersiz"; MOD_VERILDI=1 ;;
     --guncelle) MOD="guncelle"; MOD_VERILDI=1 ;;
     --guncelle-oto) MOD="guncelle"; MOD_VERILDI=1; OTO=1 ;;
     --geri-al) MOD="geri-al"; MOD_VERILDI=1 ;;
@@ -2200,6 +2269,10 @@ SON_UYGULAMA="$DURUM_DIZIN/son-uygulama.json"
 KILIT_LIGHTDM="/etc/lightdm/lightdm.conf.d/99-tahta-kilit.conf"
 KILIT_DIZIN="/opt/tahta-kilit"
 KURULUM_YOLU_DOSYA="$DURUM_DIZIN/kurulum-yolu"
+# 2.12.0: masaüstü düzeni. Kanca, Xsession içinde Cinnamon'dan önce çalışır; düzen kaydedilmemişse kanca da yoktur.
+DUZEN_DOSYA="$DURUM_DIZIN/masaustu-duzeni.json"
+DUZEN_ARAC="/usr/local/lib/tahta-ayar/tahta-duzen"
+DUZEN_KANCA="/etc/X11/Xsession.d/80tahta-duzen"
 # Tek başına kurulumda otomatik giriş seçildiyse işaret kalır: kilit kaldırılınca geri açılır
 OTO_GIRIS_ISARET="$DURUM_DIZIN/oto-giris"
 # Yönetilen mod: kilit uygulaması kurulu
@@ -3384,7 +3457,7 @@ EOF
 }
 
 if [ "$MOD" = "gecersiz" ]; then
-  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika ya da --esitle=panel|usb olmalı."
+  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika, --esitle=panel|usb ya da --duzen=kaydet|kaydet-cubuk|sil olmalı."
   exit 1
 fi
 if [ -n "$YER_IMI_HATA" ]; then
@@ -3511,6 +3584,283 @@ liste_blogu() {
     "# Masaüstü \"$KLASOR_ADI\" içindeki branş klasörleri" \
     "BRANSLAR=$(tirnak "$BRANSLAR")"
 }
+
+# ---------- Masaüstü düzeni (2.12.0) ----------
+duzen_arac_yaz() {
+  mkdir -p "$(dirname "$KOK$DUZEN_ARAC")" "$(dirname "$KOK$DUZEN_KANCA")"
+  cat > "$KOK$DUZEN_ARAC.yeni" <<'PY'
+#!/usr/bin/python3
+# Tahta Ayar: masaüstü düzeni (2.12.0). Oturumun sahibi olarak çalışır, root gerekmez.
+#   tahta-duzen oku [--cubuk]     -> şimdiki düzeni JSON olarak yazar
+#   tahta-duzen uygula <dosya>    -> düzeni geri yükler (oturum açılırken, masaüstü başlamadan önce)
+# Öğretmenin dosyalarını silmez ve değiştirmez. Yalnız simge yerleri, eksik kısayollar ve seçildiyse görev çubuğu.
+import base64, json, os, re, subprocess, sys, time
+import gi
+from gi.repository import Gio, GLib
+
+EV = os.path.expanduser("~")
+NEMO = os.path.join(EV, ".config/nemo/desktop-metadata")
+YER, YER_ZAMAN = "nemo-icon-position", "nemo-icon-position-timestamp"
+SABIT = ("home", "trash", "computer", "network")
+NEMO_AYAR = ("show-desktop-icons", "computer-icon-visible", "home-icon-visible", "trash-icon-visible", "network-icon-visible",
+             "volumes-visible", "use-desktop-grid", "desktop-layout", "horizontal-grid-adjust", "vertical-grid-adjust")
+CUBUK_AYAR = ("panels-enabled", "panels-height", "panels-autohide", "panel-zone-icon-sizes", "panel-zone-symbolic-icon-sizes",
+              "panel-zone-text-sizes", "enabled-applets", "next-applet-id", "favorite-apps")
+APPLET_KOK = (".config/cinnamon/spices", ".cinnamon/configs")
+EN_BUYUK = 256 * 1024
+
+
+def masaustu():
+    try:
+        y = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        y = ""
+    if y and os.path.isdir(y) and os.path.realpath(y) != os.path.realpath(EV):
+        return y
+    return next((os.path.join(EV, a) for a in ("Masaüstü", "Desktop") if os.path.isdir(os.path.join(EV, a))), None)
+
+
+def ayar(sema):
+    k = Gio.SettingsSchemaSource.get_default()
+    s = k.lookup(sema, True) if k else None
+    return (Gio.Settings.new(sema), set(s.list_keys())) if s else (None, set())
+
+
+def ayar_oku(sema, anahtarlar):
+    s, var = ayar(sema)
+    return {a: s.get_value(a).print_(True) for a in anahtarlar if a in var}
+
+
+def ayar_yaz(sema, degerler, anahtarlar):
+    s, var = ayar(sema)
+    for a, d in degerler.items():
+        if a not in var or a not in anahtarlar:
+            continue
+        eski = s.get_value(a)
+        try:
+            yeni = GLib.Variant.parse(eski.get_type(), d, None, None)
+        except GLib.Error:
+            continue
+        if not eski.equal(yeni):
+            s.set_value(a, yeni)
+    if s:
+        Gio.Settings.sync()
+
+
+def ust(yol):
+    """Dosyanın masaüstü bilgileri: {ad: değer} (metadata:: öneki olmadan)."""
+    try:
+        b = Gio.File.new_for_path(yol).query_info("metadata::*", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None)
+    except GLib.Error:
+        return {}
+    return {a.split("::", 1)[1]: b.get_attribute_string(a) for a in b.list_attributes("metadata")
+            if b.get_attribute_type(a) == Gio.FileAttributeType.STRING}
+
+
+def ust_yaz(yol, ad, deger):
+    Gio.File.new_for_path(yol).set_attribute_string("metadata::" + ad, deger, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None)
+
+
+def ust_sil(yol, *adlar):
+    # PyGObject boş değerle öznitelik silemiyor, gio komutu siler
+    for a in adlar:
+        subprocess.run(["gio", "set", "-n", "-t", "unset", yol, "metadata::" + a], capture_output=True, timeout=5)
+
+
+def nemo_ac():
+    k = GLib.KeyFile()
+    try:
+        k.load_from_file(NEMO, GLib.KeyFileFlags.KEEP_COMMENTS)
+    except GLib.Error:
+        pass
+    return k
+
+
+def kf(k, grup, ad):
+    try:
+        return k.get_string(grup, ad)
+    except GLib.Error:
+        return None
+
+
+def yer_coz(s):
+    m = re.fullmatch(r"(-?\d+),(-?\d+)", s or "")
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def oku(cubuk):
+    dizin = masaustu()
+    if not dizin:
+        sys.exit("masaüstü klasörü bulunamadı")
+    simgeler = {}
+    for ad in sorted(os.listdir(dizin)):
+        if ad.startswith("."):
+            continue
+        yol = os.path.join(dizin, ad)
+        u = ust(yol)
+        s = {}
+        if yer_coz(u.get(YER)):
+            s = {"yer": u[YER], "monitor": u.get("monitor", "0"), "olcek": u.get("icon-scale", "1")}
+        if ad.endswith(".desktop"):
+            if os.path.islink(yol):
+                s["baglanti"] = os.readlink(yol)
+            elif os.path.isfile(yol) and os.path.getsize(yol) <= EN_BUYUK:
+                with open(yol, "rb") as f:
+                    s["icerik"] = base64.b64encode(f.read()).decode()
+                s["calisir"] = bool(os.stat(yol).st_mode & 0o100)
+            if u.get("trusted"):
+                s["guvenilir"] = u["trusted"]
+        if s:
+            simgeler[ad] = s
+    k = nemo_ac()
+    sabit = {g: {"yer": kf(k, g, YER), "monitor": kf(k, g, "monitor") or "0", "olcek": kf(k, g, "icon-scale") or "1"}
+             for g in SABIT if yer_coz(kf(k, g, YER))}
+    d = {"v": 1, "zaman": int(time.time()), "simgeler": simgeler, "sabit": sabit, "nemo": ayar_oku("org.nemo.desktop", NEMO_AYAR),
+         "hizali": kf(k, "desktop-monitor-0", "nemo-icon-view-keep-aligned") or "true"}
+    if cubuk:
+        a = ayar_oku("org.cinnamon", CUBUK_AYAR)
+        dosyalar = {}
+        for kok in APPLET_KOK:
+            for uid in sorted(set(re.findall(r":([^:'/]+@[^:'/]+)(?=[:'])", a.get("enabled-applets", "")))):
+                y = os.path.join(EV, kok, uid)
+                for ad in sorted(os.listdir(y)) if os.path.isdir(y) else []:
+                    t = os.path.join(y, ad)
+                    if ad.endswith(".json") and os.path.isfile(t) and os.path.getsize(t) <= EN_BUYUK:
+                        with open(t, encoding="utf-8") as f:
+                            dosyalar[os.path.join(kok, uid, ad)] = f.read()
+        if a:
+            d["cubuk"] = {"ayar": a, "dosyalar": dosyalar}
+    print(json.dumps(d, ensure_ascii=False))
+
+
+def uygula(kaynak):
+    with open(kaynak, encoding="utf-8") as f:
+        d = json.load(f)
+    dizin = masaustu()
+    if not dizin:
+        return
+    simdi = str(int(time.time()))
+    dolu = [yer_coz(s.get("yer")) for s in list(d["simgeler"].values()) + list(d["sabit"].values())]
+    dolu = [y for y in dolu if y]
+    # Izgara aralığı 100 px civarında: bundan yakını aynı kare sayılır
+    cakisir = lambda y: bool(y) and any(abs(y[0] - a) < 50 and abs(y[1] - b) < 50 for a, b in dolu)
+    for ad, s in d["simgeler"].items():
+        if "/" in ad or ad in (".", ".."):
+            continue
+        yol = os.path.join(dizin, ad)
+        try:
+            if not os.path.lexists(yol):
+                if "baglanti" in s:
+                    os.symlink(s["baglanti"], yol)
+                elif "icerik" in s:
+                    fd = os.open(yol, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755 if s.get("calisir") else 0o644)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(base64.b64decode(s["icerik"]))
+                else:
+                    continue
+                if s.get("guvenilir"):
+                    ust_yaz(yol, "trusted", s["guvenilir"])
+            if s.get("yer"):
+                for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
+                    ust_yaz(yol, a, v)
+        except (OSError, GLib.Error) as e:
+            print("atlandı: %s (%s)" % (ad, e), file=sys.stderr)
+    # Sonradan gelen dosya kayıtlı bir simgenin yerindeyse yeri boşaltılır, Nemo onu boş bir kareye koyar
+    for ad in os.listdir(dizin):
+        if ad in d["simgeler"] or ad.startswith("."):
+            continue
+        yol = os.path.join(dizin, ad)
+        if cakisir(yer_coz(ust(yol).get(YER))):
+            ust_sil(yol, YER, YER_ZAMAN)
+    k = nemo_ac()
+    k.set_string("desktop-monitor-0", "nemo-icon-view-keep-aligned", d["hizali"])
+    # Otomatik düzenleme açık kalırsa kayıtlı yerler yok sayılır
+    k.set_string("desktop-monitor-0", "nemo-icon-view-auto-layout", "false")
+    k.set_string("desktop-monitor-0", "nemo-icon-view-layout-timestamp", simdi)
+    for g, s in d["sabit"].items():
+        for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
+            k.set_string(g, a, v)
+    for g in k.get_groups()[0]:
+        if g.endswith(".volume") and cakisir(yer_coz(kf(k, g, YER))):
+            k.remove_key(g, YER)
+    os.makedirs(os.path.dirname(NEMO), exist_ok=True)
+    GLib.file_set_contents(NEMO, k.to_data()[0].encode())
+    ayar_yaz("org.nemo.desktop", d.get("nemo", {}), NEMO_AYAR)
+    c = d.get("cubuk")
+    if c:
+        for ad, icerik in c["dosyalar"].items():
+            if ".." in ad.split("/") or not ad.startswith(APPLET_KOK):
+                continue
+            yol = os.path.join(EV, ad)
+            os.makedirs(os.path.dirname(yol), exist_ok=True)
+            GLib.file_set_contents(yol, icerik.encode())
+        ayar_yaz("org.cinnamon", c["ayar"], CUBUK_AYAR)
+
+
+if sys.argv[1:2] == ["oku"]:
+    oku("--cubuk" in sys.argv)
+elif sys.argv[1:2] == ["uygula"] and len(sys.argv) == 3:
+    uygula(sys.argv[2])
+else:
+    sys.exit("kullanım: tahta-duzen oku [--cubuk] | uygula <dosya>")
+PY
+  chmod 755 "$KOK$DUZEN_ARAC.yeni" && mv -f "$KOK$DUZEN_ARAC.yeni" "$KOK$DUZEN_ARAC"
+  # Kancayı /etc/X11/Xsession "set -e" ile okur: hata ya da takılma oturumu engellememeli (|| true, en çok 10 sn).
+  cat > "$KOK$DUZEN_KANCA" <<EOF
+# Tahta Ayar: kayıtlı masaüstü düzenini masaüstü başlamadan önce geri yükler
+if [ "\$(id -un)" = "$KULLANICI" ] && [ -r "$DUZEN_DOSYA" ] && [ -x "$DUZEN_ARAC" ]; then
+  if [ -n "\${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    timeout -k 2 10 "$DUZEN_ARAC" uygula "$DUZEN_DOSYA" || true
+  else
+    GVFS_DISABLE_FUSE=1 timeout -k 2 10 dbus-run-session -- "$DUZEN_ARAC" uygula "$DUZEN_DOSYA" || true
+  fi
+fi
+EOF
+  chmod 644 "$KOK$DUZEN_KANCA"
+}
+
+duzen_kaldir() {
+  [ -f "$KOK$DUZEN_DOSYA" ] || [ -f "$KOK$DUZEN_KANCA" ] || return 0
+  rm -f "$KOK$DUZEN_KANCA" "$KOK$DUZEN_DOSYA" "$KOK$DUZEN_ARAC"
+  rmdir "$(dirname "$KOK$DUZEN_ARAC")" 2>/dev/null
+  echo "[OK] Masaüstü düzeni sabitlemesi kaldırıldı. Simgeler şimdiki yerinde kalır."
+}
+
+if [ "$MOD" = "duzen" ]; then
+  echo "== Tahta Ayar $SURUM · masaüstü düzeni =="
+  if [ "$DUZEN_ISLEM" = "sil" ]; then duzen_kaldir; exit 0; fi
+  D_UID="$(id -u "$KULLANICI" 2>/dev/null)" || { echo "[HATA] $KULLANICI kullanıcısı yok."; exit 1; }
+  D_EV="$(getent passwd "$KULLANICI" | cut -d: -f6)"
+  duzen_arac_yaz
+  # Düzeni ogretmen okur, root yalnız sonucu yazar. Simge yerleri D-Bus oturumu olmadan okunamaz.
+  D_ORTAM=(env -i "HOME=$D_EV" "USER=$KULLANICI" "LOGNAME=$KULLANICI" "PATH=/usr/local/bin:/usr/bin:/bin" "LANG=${LANG:-C.UTF-8}")
+  if [ -S "/run/user/$D_UID/bus" ]; then
+    D_ORTAM+=("XDG_RUNTIME_DIR=/run/user/$D_UID" "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$D_UID/bus")
+  else
+    # gvfsd-fuse geride kalıp çıktıyı açık tutar, pencere bitişi göremezdi
+    D_ORTAM+=("GVFS_DISABLE_FUSE=1" dbus-run-session --)
+  fi
+  D_EK=""; [ "$DUZEN_ISLEM" = "kaydet-cubuk" ] && D_EK="--cubuk"
+  mkdir -p "$KOK$DURUM_DIZIN"
+  if ! (cd / && timeout 30 runuser -u "$KULLANICI" -- "${D_ORTAM[@]}" "$KOK$DUZEN_ARAC" oku $D_EK) > "$KOK$DUZEN_DOSYA.yeni" 2> "$KOK$DUZEN_DOSYA.hata"; then
+    tail -3 "$KOK$DUZEN_DOSYA.hata"
+    rm -f "$KOK$DUZEN_DOSYA.yeni" "$KOK$DUZEN_DOSYA.hata"
+    [ -f "$KOK$DUZEN_DOSYA" ] || duzen_kaldir >/dev/null
+    echo "[HATA] Masaüstü düzeni okunamadı."; exit 1
+  fi
+  rm -f "$KOK$DUZEN_DOSYA.hata"
+  D_SAYI="$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+print(sum(1 for s in list(d["simgeler"].values())+list(d["sabit"].values()) if s.get("yer")))' "$KOK$DUZEN_DOSYA.yeni" 2>/dev/null)"
+  if [ "${D_SAYI:-0}" -eq 0 ]; then
+    rm -f "$KOK$DUZEN_DOSYA.yeni"
+    [ -f "$KOK$DUZEN_DOSYA" ] || duzen_kaldir >/dev/null
+    echo "[HATA] Kayıtlı simge yeri bulunamadı. $KULLANICI masaüstünde bir simgeyi taşıyıp yeniden dene."; exit 1
+  fi
+  chmod 644 "$KOK$DUZEN_DOSYA.yeni" && mv -f "$KOK$DUZEN_DOSYA.yeni" "$KOK$DUZEN_DOSYA"
+  echo "[OK] Masaüstü düzeni kaydedildi: $D_SAYI simge$([ -n "$D_EK" ] && echo " ve görev çubuğu"). Her oturum açılışında geri yüklenir."
+  exit 0
+fi
 
 # Mod eşitleme: kilit kurulunca/kaldırılınca kilit çağırır, kurulum yolunu da kaydeder
 if [ "$MOD" = "esitle" ]; then
@@ -3725,6 +4075,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
       echo "[OK] Silindi: $f"
     fi
   done
+  duzen_kaldir
   # Varsayılan tarayıcı
   geri_yukle "$MIMEAPPS_SISTEM"
   getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
@@ -3846,6 +4197,7 @@ fi
 # ================= KUR =================
 echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
 eski_kurulum_tasi
+[ -f "$DUZEN_DOSYA" ] && duzen_arac_yaz  # kayıtlı düzen varsa geri yükleyici bu sürüme geçer
 # Panelden gelen yer imleri kurulu araca kaydedilir: sonraki "Ayarları uygula" da bunları kullanır
 if [ "$MOD" = "yer-imleri" ] && [ -f "$KURULU_YOL" ]; then
   if blok_yaz "$KURULU_YOL" LISTELER "$(liste_blogu)" && bash -n "$KURULU_YOL"; then

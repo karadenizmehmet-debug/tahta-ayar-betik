@@ -1,0 +1,40 @@
+#!/bin/bash
+# Tahta Ayar · masaüstü düzeni testi (2.12.0): gerçek Nemo ile kaydet, boz, oturum kancasıyla geri yükle.
+# YALNIZ atılabilir makinede: /home/ogretmen masaüstünü siler, /etc/X11/Xsession.d'ye yazar.
+# Gerekenler: nemo gvfs-daemons xvfb dbus python3-gi. Kullanım: sudo EVET=1 bash testler/masaustu-duzeni.sh
+# © 2026-2027 Mehmet Karadeniz
+set -u
+[ "$(id -u)" -eq 0 ] && [ "${EVET:-}" = 1 ] || { echo "sudo EVET=1 bash $0"; exit 1; }
+BETIK="$(cd "$(dirname "$0")/.." && pwd)/tahta-kurulum.sh"
+id ogretmen >/dev/null 2>&1 || useradd -m -s /bin/bash ogretmen
+EV=/home/ogretmen; D=$EV/Desktop; J=/var/lib/tahta-kurulum/masaustu-duzeni.json; K=/etc/X11/Xsession.d/80tahta-duzen
+GECTI=0; KALDI=0
+dogrula() { if eval "$2"; then echo "  [GEÇTİ] $1"; GECTI=$((GECTI+1)); else echo "  [KALDI] $1"; KALDI=$((KALDI+1)); fi; }
+ogr() { runuser -u ogretmen -- env -i PATH=/usr/bin:/bin HOME=$EV USER=ogretmen LANG=C.UTF-8 GVFS_DISABLE_FUSE=1 "$@" 2>/dev/null; }
+nemo() { ogr xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session bash -c 'nemo-desktop & P=$!; sleep 6; kill $P; sleep 1' >/dev/null; }
+yer() { ogr dbus-run-session gio info -a metadata::nemo-icon-position "$D/$1" | sed -n 's/.*nemo-icon-position: //p'; }
+koy() { ogr dbus-run-session bash -c 'gio set "$1" metadata::nemo-icon-position "$2"; gio set "$1" metadata::nemo-icon-position-timestamp "$(date +%s)"' _ "$D/$1" "$2"; }
+oturum() { ogr sh -ec '. '"$K"'; echo ACILDI'; }   # Xsession gibi: set -e altında okunur
+
+bash "$BETIK" --duzen=sil >/dev/null; rm -rf $EV/.config/nemo $EV/.local/share/gvfs-metadata $D; ogr mkdir -p "$D/Gelen"
+for i in a b c; do ogr bash -c 'printf "[Desktop Entry]\nType=Application\nName=%s\nExec=true\nIcon=folder\n" "$1" > "$2"; chmod +x "$2"' _ $i "$D/$i.desktop"; done
+echo "== 1) Kaydet =="
+bash "$BETIK" --duzen=kaydet >/dev/null 2>&1; dogrula "yer yokken kaydetmez, kanca bırakmaz" '[ $? -ne 0 ] && [ ! -e $J ] && [ ! -e $K ]'
+nemo; koy a.desktop 871,417; koy b.desktop 1001,417; koy c.desktop 621,17
+bash "$BETIK" --duzen=kaydet | sed 's/^/    /'
+dogrula "düzen ve kanca yazıldı, ogretmen değiştiremez" '[ -s $J ] && [ -s $K ] && [ "$(stat -c %U:%a $J)" = root:644 ]'
+sed -i 's/auto-layout=false/auto-layout=true/' $EV/.config/nemo/desktop-metadata; nemo   # otomatik düzenleme hepsini kaydırır
+echo "== 2) Boz, oturumu yeniden aç =="
+rm "$D/b.desktop"; koy a.desktop 91,617; ogr bash -c 'echo ders > "$1"' _ "$D/yeni.txt"; koy yeni.txt 871,417
+dogrula "kanca oturumu durdurmaz" '[ "$(oturum)" = ACILDI ]'
+dogrula "çakışan yeni dosyanın yeri boşaltıldı" '[ -z "$(yer yeni.txt)" ]'
+nemo
+dogrula "a yerinde" '[ "$(yer a.desktop)" = 871,417 ]'
+dogrula "silinen b geri geldi, yerinde ve çalışır" '[ -x "$D/b.desktop" ] && [ "$(yer b.desktop)" = 1001,417 ]'
+dogrula "c yerinde" '[ "$(yer c.desktop)" = 621,17 ]'
+dogrula "yeni dosya duruyor, başka karede" '[ "$(cat "$D/yeni.txt")" = ders ] && [ -n "$(yer yeni.txt)" ] && [ "$(yer yeni.txt)" != 871,417 ]'
+echo "== 3) Bozuk dosya, başka kullanıcı, kaldırma =="
+cp $J /tmp/duzen-yedek; echo bozuk > $J; dogrula "bozuk düzen oturumu durdurmaz" '[ "$(oturum)" = ACILDI ]'; cp /tmp/duzen-yedek $J
+dogrula "başka kullanıcıda çalışmaz" '[ "$(sh -ec ". $K; echo ACILDI")" = ACILDI ] && [ ! -e /root/Desktop/b.desktop ]'
+bash "$BETIK" --duzen=sil >/dev/null; dogrula "sil: dosyalar gitti, simge yeri kaldı" '[ ! -e $J ] && [ ! -e $K ] && [ ! -e /usr/local/lib/tahta-ayar/tahta-duzen ] && [ "$(yer a.desktop)" = 871,417 ]'
+echo; echo "Geçti: $GECTI, kaldı: $KALDI"; [ "$KALDI" -eq 0 ]
