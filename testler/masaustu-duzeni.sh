@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tahta Ayar · masaüstü düzeni testi (2.12.0): gerçek Nemo ile kaydet, boz, oturum kancasıyla geri yükle.
 # YALNIZ atılabilir makinede: /home/ogretmen masaüstünü siler, /etc/X11/Xsession.d'ye yazar.
-# Gerekenler: nemo gvfs-daemons xvfb dbus python3-gi. Kullanım: sudo EVET=1 bash testler/masaustu-duzeni.sh
+# Gerekenler: nemo gvfs-daemons xvfb dbus python3-gi xdotool. Kullanım: sudo EVET=1 bash testler/masaustu-duzeni.sh
 # © 2026-2027 Mehmet Karadeniz
 set -u
 [ "$(id -u)" -eq 0 ] && [ "${EVET:-}" = 1 ] || { echo "sudo EVET=1 bash $0"; exit 1; }
@@ -59,6 +59,19 @@ C="$(bash "$BETIK" --duzen-al=@/tmp/giden.json)"; dogrula "masaüstü klasörü 
 ogr mkdir -p "$D/Gelen"; ogr bash -c 'printf "[Desktop Entry]\nType=Application\nName=c\nExec=true\n" > "$1"; chmod +x "$1"' _ "$D/c.desktop"   # ETAP ilk oturumda koyar
 oturum >/dev/null; nemo; dogrula "sonradan gelen c ve kurulu b yerinde" '[ "$(yer c.desktop)" = 621,17 ] && [ "$(yer b.desktop)" = 1001,417 ]'
 rm -f /usr/share/applications/b.desktop
+echo "== 3c) Genel ayar: kilitli, sabit, pasif (2.16.0), gerçek fare sürüklemesi =="
+M=/var/lib/tahta-kurulum/duzen-modu
+# Oturum gibi: kanca okunur, nemo-desktop PATH'ten başlar, c simgesi 520x240 px sürüklenir. $1: önce çalışacak komut
+surukle() { ogr env ONCE="${1:-:}" XDG_RUNTIME_DIR=/tmp/duzen-run xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session sh -ec '. '"$K"'; eval "$ONCE"
+  nemo-desktop & sleep 6; xdotool mousemove 651 47 mousedown 1; sleep .3; for i in 1 2 3 4 5 6; do xdotool mousemove_relative 86 40; sleep .1; done; sleep .3; xdotool mouseup 1; sleep 2; pkill -x nemo-desktop; sleep 1' >/dev/null; }
+install -d -o ogretmen -m 700 /tmp/duzen-run; rm -f $M /tmp/duzen-run/*
+surukle; dogrula "kilitli (varsayılan): simge sürüklenmiyor" '[ "$(yer c.desktop)" = 621,17 ]'
+surukle 'touch $XDG_RUNTIME_DIR/tahta-duzen-serbest'; dogrula "izin verilince bu oturumda taşınıyor" '[ "$(yer c.desktop)" != 621,17 ]'; rm -f /tmp/duzen-run/*
+echo sabit > $M; surukle; dogrula "sabit: taşınıyor" '[ "$(yer c.desktop)" != 621,17 ]'
+oturum >/dev/null; dogrula "sabit: sonraki oturumda döner" '[ "$(yer c.desktop)" = 621,17 ]'
+echo pasif > $M; surukle; Y="$(yer c.desktop)"; rm "$D/b.desktop"; oturum >/dev/null
+dogrula "pasif: taşınan yerinde kalır, silinen geri gelmez" '[ "$Y" != 621,17 ] && [ "$(yer c.desktop)" = "$Y" ] && [ ! -e "$D/b.desktop" ] && [ "$(oturum)" = ACILDI ]'
+rm -f $M; oturum >/dev/null; dogrula "yeniden kilitli: düzen geri geldi" '[ "$(yer c.desktop)" = 621,17 ] && [ -x "$D/b.desktop" ]'
 echo "== 4) Bozuk dosya, başka kullanıcı, kaldırma =="
 cp $J /tmp/duzen-yedek; echo bozuk > $J; dogrula "bozuk düzen oturumu durdurmaz" '[ "$(oturum)" = ACILDI ]'; cp /tmp/duzen-yedek $J
 dogrula "başka kullanıcıda çalışmaz" '[ "$(sh -ec ". $K; echo ACILDI")" = ACILDI ] && [ ! -e /root/Desktop/b.desktop ]'

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.15.0"
+SURUM="2.16.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -857,6 +857,15 @@ class Pencere(Gtk.Window):
         self.duzen_cubuk.add(c)
         d = json_dosya(DUZEN_DOSYA)
         self.duzen_cubuk.set_active(bool(d.get("cubuk")))
+        serbest = Gtk.Box(spacing=16)
+        m = dikey(3)
+        m.pack_start(yazi("Simgeleri taşımaya izin ver", "baslik"), False, False, 0)
+        m.pack_start(yazi("Kilitli simgeleri yeniden dizmek için. Yalnız ogretmen hesabında, tahta yeniden başlayana kadar.", "alt", sar=True, genislik=62), False, False, 0)
+        serbest.pack_start(m, True, True, 0)
+        self.duzen_serbest_btn = dugme("İzin ver", self.duzen_serbest)
+        self.duzen_serbest_btn.set_valign(Gtk.Align.CENTER)
+        self.duzen_serbest_btn.set_sensitive(False)
+        serbest.pack_end(self.duzen_serbest_btn, False, False, 0)
         birak = Gtk.Box(spacing=16)
         m = dikey(3)
         m.pack_start(yazi("Sabitlemeyi bırak", "baslik"), False, False, 0)
@@ -866,7 +875,7 @@ class Pencere(Gtk.Window):
         self.duzen_sil_btn.set_valign(Gtk.Align.CENTER)
         birak.pack_end(self.duzen_sil_btn, False, False, 0)
         ic.pack_start(self.bolum("Durum", [durum]), False, False, 0)
-        ic.pack_start(self.bolum("Düzen", [self.duzen_cubuk, kaydet, birak]), False, False, 0)
+        ic.pack_start(self.bolum("Düzen", [serbest, self.duzen_cubuk, kaydet, birak]), False, False, 0)
         ic.pack_start(yazi("Silinen kısayollar da geri gelir. Öğretmenlerin masaüstüne koyduğu dosyalar silinmez.", "ipucu", sar=True, genislik=80), False, False, 0)
         self.duzen_goster()
         return dis
@@ -877,10 +886,44 @@ class Pencere(Gtk.Window):
         if not d:
             self.duzen_simge.ayarla("bilinmez", "soluk")
             self.duzen_yazi.set_text("Düzen kaydedilmemiş, simgeler serbest.")
+            self.duzen_serbest_btn.set_sensitive(False)
+            return
+        mod = (dosya_oku(os.path.join(DURUM_DIZIN, "duzen-modu")) or "kilitli").strip()
+        self.duzen_serbest_btn.set_sensitive(mod == "kilitli" and not self.duzen_serbest_mi() and os.environ.get("USER") == "ogretmen")
+        if mod == "pasif":
+            self.duzen_simge.ayarla("bilinmez", "amber")
+            self.duzen_yazi.set_text("Panelde pasif yapılmış: düzen kayıtlı ama geri yüklenmiyor. Panel > Ayarlar > Masaüstü düzeni'nden açılır.")
             return
         self.duzen_simge.ayarla("tamam", "yesil")
-        self.duzen_yazi.set_text("Sabit: %d simge%s · %s" % (len(d.get("simgeler", {})) + len(d.get("sabit", {})), " ve görev çubuğu" if d.get("cubuk") else "",
+        self.duzen_yazi.set_text(("Sabit: " if mod == "sabit" else "Kilitli: ") + "%d simge%s · %s" % (len(d.get("simgeler", {})) + len(d.get("sabit", {})), " ve görev çubuğu" if d.get("cubuk") else "",
                                                              time.strftime("%d.%m.%Y %H:%M", time.localtime(d.get("zaman", 0)))))
+
+    @staticmethod
+    def duzen_serbest_yol():
+        return os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/nonexistent"), "tahta-duzen-serbest")
+
+    def duzen_serbest_mi(self):
+        return os.path.exists(self.duzen_serbest_yol())
+
+    def duzen_serbest(self, _):
+        """Simge kilidini bu oturum için kaldırır: masaüstü süreci kilitsiz yeniden başlar (dosyalara dokunulmaz)."""
+        try:
+            open(self.duzen_serbest_yol(), "w").close()
+        except OSError as e:
+            self.bilgi("Olmadı", str(e))
+            return
+        subprocess.run(["pkill", "-x", "-u", str(os.getuid()), "nemo-desktop"])
+
+        def baslat():
+            # Cinnamon kendisi yeniden başlatır; başlatmadıysa biz başlatırız
+            if subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), "nemo-desktop"], capture_output=True).returncode:
+                subprocess.Popen(["nemo-desktop"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return False
+
+        GLib.timeout_add_seconds(3, baslat)
+        self.duzen_goster()
+        self.bilgi("Simgeler taşınabilir", "Birkaç saniye içinde simgeleri taşıyabilirsiniz. Bitince \"Bu düzeni kaydet\"e basın. "
+                                           "Tahta yeniden başlayınca simgeler yine kilitlenir.")
 
     def duzen_kaydet(self, _):
         self.yetkili_calistir(["--duzen=" + ("kaydet-cubuk" if self.duzen_cubuk.get_active() else "kaydet")], bitince=self.duzen_goster)
@@ -2311,6 +2354,10 @@ KILIT_DIZIN="/opt/tahta-kilit"
 KURULUM_YOLU_DOSYA="$DURUM_DIZIN/kurulum-yolu"
 # 2.12.0: masaüstü düzeni. Kanca, Xsession içinde Cinnamon'dan önce çalışır; düzen kaydedilmemişse kanca da yoktur.
 DUZEN_DOSYA="$DURUM_DIZIN/masaustu-duzeni.json"
+# 2.16.0: panelin genel ayarı. kilitli (dosya yoksa da): açılışta geri yüklenir, simge sürüklenemez. sabit: sürüklenir, açılışta
+# geri döner. pasif: düzene dokunulmaz (kayıt silinmez).
+DUZEN_MODU="$DURUM_DIZIN/duzen-modu"
+DUZEN_KILIT_DIZIN="/usr/local/lib/tahta-ayar/kilit"
 DUZEN_ARAC="/usr/local/lib/tahta-ayar/tahta-duzen"
 DUZEN_KANCA="/etc/X11/Xsession.d/80tahta-duzen"
 # Tek başına kurulumda otomatik giriş seçildiyse işaret kalır: kilit kaldırılınca geri açılır
@@ -2720,6 +2767,74 @@ else:
 PY
 }
 
+# ---------- Masaüstü düzeni (2.12.0) ----------
+# Simge kilidi (2.16.0). Nemo'da böyle bir ayar yok; sürükleme gtk_drag_check_threshold "evet" deyince başlar. Yalnız masaüstü
+# sürecine (nemo-desktop) aşağıdaki küçük kitaplık yüklenir, sürükleme hiç başlamaz. Tıklama, menü ve dosya pencereleri etkilenmez;
+# masaüstünden açılan programlara geçmez. Kaynağı (gcc -shared -fPIC -Os -s -nostartfiles -Wl,-z,noseparate-code -Wl,--build-id=none):
+#   #include <stdlib.h>
+#   int gtk_drag_check_threshold(void *w, int a, int b, int c, int d) { (void)w; (void)a; (void)b; (void)c; (void)d; return 0; }
+#   __attribute__((constructor)) static void temizle(void) { unsetenv("LD_PRELOAD"); }
+DUZEN_KILIT_SHA="298509e8bc2934979b9372b8f8f31178b9bcb735fc93b1c2d99648a080cb7375"
+duzen_kilit_yaz() {
+  local d="$KOK$DUZEN_KILIT_DIZIN"
+  rm -rf "$d"
+  [ "$(uname -m)" = "x86_64" ] || return 0
+  mkdir -p "$d"
+  base64 -d <<'B64' | gzip -d > "$d/simge-kilidi.so" 2>/dev/null
+H4sIAAAAAAACA+1YQWzURhT9tlOyEJRdKBVpQpMVECmtmtFmQxApKg0kEKBRCaGRkCphnF0nXrFrp7aXEoRKDr1W4lCp10q9VIgDF64IiWsPPfXUQ1UJKa04VKpa0R5YZuz/N55hnbQVR/9o/PbP/288M/+PMzO3
+T8+d0TUNSAw4AZsawBTis0Ky7hjk+HMfvB75vgbpUuySEbAdwdvBy9XeWL86KON3mozE05HnIM8ZlHFdkzGH9C4s0JWoSGARZCTepSdh9f/w5pH3sRHrKr4LMlKzFzlvB/x7obAs4PvS5vMbTUaaVh0LxSMejN62
+fXp87JOt3t/Py94O9VpUvwumcLzdZFgJr5lV31oxK45duWaGjm8HjlevQtMN7NB2r0O9tlRhgceOwuzcuVPTZpmV2UTcHy36O5QYd7O/tlNYRkEeL8WhZMgB6k6MXUhr4rcD/Dn8lD/zQ1PwR37wH0cYfv2l1Wot
+3xF6a/hHbl3OD81AZD/75fu7hcfP3EPoY48ez82Y8wun5y6cnBHtDxjHRzCm97hPneP3HL/i+BPHyxyfchS++2i+bi6AdqOgDezuzt3R4vEdEPHift2JWJd4ucXraPyHeRHtHON10RB7C2d6+87nez7LrcMH/ZPv
+jB8+SFzRj1KCS3lXwDU8+9GiiPmjrug7kEkmmWSSSSaZZJJJJv9daP9Ne+5DiG8q+/UB5fz05/OW1z6EJM6Yq6jTWWUE9V2oTyL2IPa1z7WxbAxBstm2nfbhtNfeT/66XP+DLveT+DsV/Xkr7v999G+hTvPwO+p3
+0f63Yn/VQufjl86PODGz09PvFUcWl5pu2CyOjbNxVho92ozU8uflI6x0hJXfRgMAC5wg9ENrCdiK22SOFTjAqmtusNaIMfRjy3XbD2qeKykmt/l23RKO+Gu1HoJ4sMCuAAvtG1z1vaoVWsBsx1z2rYZtOlV/UwPm
+eqEdNbvqe6u2H64Bq7m10LR831qLemE1ary1FS+M2694jYbthq9mPkV+/cVjRnnUTih981yWrM4p/DewDV3JY8KzibzVOuTbW2jTlXVBONnhPJ6UYcxJ4lMe3lXWl56CZcxx0inPCYsp/Sc5iWdPXVlXhH0p80f1
+HyL/lLJONzrw93Tgz6t3HoaMxZR7FsJFhV80ZCxsw7+i8Ok7Sbh/m/hVsa6M+qwhY08Kn7COv2l+0+6nQLmfIrmp8NcNGW8p/mr8v8Bvqg5b36ul8b8WVx2JsLXvu3o7++cU/Bbn3lC+j3SvSPeHhsKj+N3D8av/
+VzbyW/ef8AHyS6ofvmB0m/hpKXc0E8h/uE3+vABeZTm7+BUAAA==
+B64
+  if [ "$(sha256sum "$d/simge-kilidi.so" | cut -d' ' -f1)" != "$DUZEN_KILIT_SHA" ]; then rm -rf "$d"; echo "[UYARI] Simge kilidi kurulamadı."; return 0; fi
+  # "Taşımaya izin ver" düğmesi bu oturum için serbest dosyasını koyar (/run, yeniden başlatınca silinir)
+  cat > "$d/nemo-desktop" <<EOF
+#!/bin/sh
+[ -e "\${XDG_RUNTIME_DIR:-/nonexistent}/tahta-duzen-serbest" ] || { LD_PRELOAD="$DUZEN_KILIT_DIZIN/simge-kilidi.so"; export LD_PRELOAD; }
+exec /usr/bin/nemo-desktop "\$@"
+EOF
+  chmod 644 "$d/simge-kilidi.so"; chmod 755 "$d/nemo-desktop" "$d"
+}
+# Kayıtlı düzen varsa geri yükleyici ve oturum kancası bu sürüme geçer (2.16.0; betik yenilenince çağrılır)
+duzen_tazele() { if [ -f "$KOK$DUZEN_DOSYA" ]; then duzen_arac_yaz; fi; return 0; }
+duzen_arac_yaz() {
+  mkdir -p "$(dirname "$KOK$DUZEN_ARAC")" "$(dirname "$KOK$DUZEN_KANCA")"
+  duzen_kod > "$KOK$DUZEN_ARAC.yeni"
+  chmod 755 "$KOK$DUZEN_ARAC.yeni" && mv -f "$KOK$DUZEN_ARAC.yeni" "$KOK$DUZEN_ARAC"
+  # Kancayı /etc/X11/Xsession "set -e" ile okur: hata ya da takılma oturumu engellememeli (|| true, en çok 10 sn).
+  cat > "$KOK$DUZEN_KANCA" <<EOF
+# Tahta Ayar: kayıtlı masaüstü düzenini masaüstü başlamadan önce geri yükler
+TAHTA_DUZEN_MODU="\$(cat "$DUZEN_MODU" 2>/dev/null || echo kilitli)"
+if [ "\$TAHTA_DUZEN_MODU" != pasif ] && [ "\$(id -un)" = "$KULLANICI" ] && [ -r "$DUZEN_DOSYA" ] && [ -x "$DUZEN_ARAC" ]; then
+  if [ -n "\${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    timeout -k 2 10 "$DUZEN_ARAC" uygula "$DUZEN_DOSYA" || true
+  else
+    GVFS_DISABLE_FUSE=1 timeout -k 2 10 dbus-run-session -- "$DUZEN_ARAC" uygula "$DUZEN_DOSYA" || true
+  fi
+  # Simge kilidi: Cinnamon nemo-desktop'u PATH'ten başlatır, önce kilitli sarmalayıcı bulunur
+  if [ "\$TAHTA_DUZEN_MODU" != sabit ] && [ -x "$DUZEN_KILIT_DIZIN/nemo-desktop" ]; then
+    PATH="$DUZEN_KILIT_DIZIN:\$PATH"; export PATH
+  fi
+fi
+unset TAHTA_DUZEN_MODU
+EOF
+  duzen_kilit_yaz
+  chmod 644 "$KOK$DUZEN_KANCA"
+}
+
+duzen_kaldir() {
+  [ -f "$KOK$DUZEN_DOSYA" ] || [ -f "$KOK$DUZEN_KANCA" ] || return 0
+  rm -f "$KOK$DUZEN_KANCA" "$KOK$DUZEN_DOSYA" "$KOK$DUZEN_ARAC"
+  rm -rf "$KOK$DUZEN_KILIT_DIZIN"
+  rmdir "$(dirname "$KOK$DUZEN_ARAC")" 2>/dev/null
+  echo "[OK] Masaüstü düzeni sabitlemesi kaldırıldı. Simgeler şimdiki yerinde kalır."
+}
+
 # ---------- Durum (salt okunur, JSON) ----------
 if [ "$MOD" = "durum" ]; then
   KURULU_SURUM="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
@@ -2734,7 +2849,7 @@ if [ "$MOD" = "durum" ]; then
   D_ANASAYFA="$ANASAYFA_VARSAYILAN" D_IMLER="$YER_IMLERI" D_SON="$KOK$SON_UYGULAMA" \
   D_LIGHTDM50="$KOK$LIGHTDM_CONF" D_KILIT="$KOK$KILIT_LIGHTDM" D_ZAMAN="$KOK$GUNCELLE_ZAMAN" D_UYGULA="$KOK$UYGULA_SERVIS" \
   D_KANAL="$KOK$AYAR_DIZIN/kanal" D_MOD="$(yonetilen_mi && echo yonetilen || echo tek-basina)" \
-  D_DUZEN="$([ -f "$KOK$DUZEN_DOSYA" ] && timeout 10 python3 <(duzen_kod) ver "$KOK$DUZEN_DOSYA" 2>/dev/null)" \
+  D_DUZEN_MODU="$KOK$DUZEN_MODU" D_DUZEN="$([ -f "$KOK$DUZEN_DOSYA" ] && timeout 10 python3 <(duzen_kod) ver "$KOK$DUZEN_DOSYA" 2>/dev/null)" \
   D_YOL="$KOK$KURULUM_YOLU_DOSYA" D_UZAK="$KOK$UZAK_AYAR" D_UZAK_SURUM="$KOK$UZAK_SURUM" D_UZAK_TAHTA_SURUM="$KOK$UZAK_TAHTA_SURUM" D_SON_CEK="$KOK$SON_CEK" python3 - <<'PY'
 import json, os, socket
 e = os.environ
@@ -2785,6 +2900,7 @@ print(json.dumps({
     "ana_sayfa": e["D_ANASAYFA"],
     "yer_imleri": imler,
     "masaustu": duzen,
+    "masaustu_modu": (oku(e["D_DUZEN_MODU"]) or "kilitli").strip(),
     "kanal": (oku(e["D_KANAL"]) or "kararli").strip(),
     "parola_izi": e["D_IZ"] == "1",
     "tahta": socket.gethostname(),
@@ -2826,7 +2942,7 @@ if [ "$MOD" = "cek" ]; then
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_DUZEN="$KOK$DUZEN_DOSYA" C_KOK="$KOK" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_DUZEN="$KOK$DUZEN_DOSYA" C_DUZEN_MODU="$KOK$DUZEN_MODU" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -2947,6 +3063,16 @@ def denetle(belge, tur, ad):
 # ---- Tahtanın paneldeki adı (2.8.0): betikPaket/<okul>--<tahta>--ad, ayrı imzalı belge ----
 # Yalnız arayüzde gösterilir; bilgisayar adı (hostname) değişmez, ekranda bildirim çıkmaz, panele sonuç yazılmaz.
 # Ayrı belge: ad değişince tahtanın bekleyen ayar paketi ezilmesin.
+# 2.16.0: masaüstü düzeninin genel ayarı da bu belgededir (ek okuma olmasın).
+def duzen_modu():
+    try:
+        return open(e["C_DUZEN_MODU"]).read().strip()
+    except OSError:
+        return "kilitli"
+def duzen_modu_yaz(mod):
+    if mod in ("kilitli", "sabit", "pasif") and mod != duzen_modu():
+        yaz(e["C_DUZEN_MODU"], mod + "\n")
+        gunluk("[OK] Masaüstü düzeni ayarı panelden: %s." % mod)
 def ad_isle(belge):
     try:
         zarf = json.loads(((belge.get("fields") or {}).get("zarf") or {}).get("stringValue") or "null")
@@ -2964,9 +3090,24 @@ def ad_isle(belge):
     if eski.get("okul") == okul and isinstance(eski.get("zaman"), int) and zaman <= eski["zaman"]:
         return
     yaz(e["C_PANEL_AD"], json.dumps({"okul": okul, "ad": ad.strip(), "zaman": zaman}, ensure_ascii=False))
-    gunluk("[OK] Paneldeki tahta adı: " + ad.strip())
+    duzen_modu_yaz(g.get("duzenModu"))
+    if ad.strip() != eski.get("ad"):
+        gunluk("[OK] Paneldeki tahta adı: " + ad.strip())
 if ad_belge:
     ad_isle(ad_belge)
+# Yeni katılan tahta: panelde düzen pasifse hiç kurulmaz (2.16.0)
+yeni_duzen = None
+if duzen_belge:
+    try:
+        zarf = json.loads(((duzen_belge.get("fields") or {}).get("zarf") or {}).get("stringValue") or "null")
+        g = zarf["govde"]
+        if not imza_dogru(g, zarf.get("imza", ""), anahtar) or g.get("t") != "betik-duzen" or g.get("okul") != okul:
+            raise ValueError("imza ya da okul tutmadı")
+        duzen_modu_yaz(g.get("mod"))
+        if duzen_modu() != "pasif":
+            yeni_duzen = g.get("duzen")
+    except (ValueError, KeyError, TypeError, AttributeError) as x:
+        gunluk("[UYARI] Okulun masaüstü düzeni alınmadı: %s." % x)
 
 # ---- Ekranda bildirim (2.7.0): kilitsiz tahtada iş sürerken ortada "güncelleniyor, lütfen bekleyiniz",
 # bitince "iyi dersler" yazar ve kalkar. Açık grafik oturumun kullanıcısıyla küçük bir GTK penceresi çalışır;
@@ -3313,20 +3454,13 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
 
 # Yeni katılan tahta: okulun masaüstü düzeni (2.14.0). Paketlerden biri düzen getirdiyse o kalır.
 # Eksik kısayol uyarı sayılmaz; olmazsa tahtanın katılması bozulmaz, düzen panelden yeniden gönderilir.
-if duzen_belge and not os.path.exists(e["C_DUZEN"]):
-    try:
-        zarf = json.loads(((duzen_belge.get("fields") or {}).get("zarf") or {}).get("stringValue") or "null")
-        g = zarf["govde"]
-        if not imza_dogru(g, zarf.get("imza", ""), anahtar) or g.get("t") != "betik-duzen" or g.get("okul") != okul:
-            raise ValueError("imza ya da okul tutmadı")
-        is_yapildi = True
-        j = duzen_kur(g.get("duzen"))
-        if j and j.get("sonuc") != "hata":
-            yapilan.append("masaüstü düzeni")
-        else:
-            uyarilar.append("masaüstü düzeni kurulamadı: " + "; ".join((j or {}).get("hatalar") or ["betik yanıt vermedi"])[:150])
-    except (ValueError, KeyError, TypeError, AttributeError) as x:
-        gunluk("[UYARI] Okulun masaüstü düzeni alınmadı: %s." % x)
+if yeni_duzen and not os.path.exists(e["C_DUZEN"]):
+    is_yapildi = True
+    j = duzen_kur(yeni_duzen)
+    if j and j.get("sonuc") != "hata":
+        yapilan.append("masaüstü düzeni")
+    else:
+        uyarilar.append("masaüstü düzeni kurulamadı: " + "; ".join((j or {}).get("hatalar") or ["betik yanıt vermedi"])[:150])
 
 # Zil çalışmasında bırakılan sistem güncellemesi: açılışta yapılır (bu açılışta bir paket zaten yaptıysa dosya silinmiştir).
 if not ZIL and os.path.exists(BEKLEYEN):
@@ -3724,6 +3858,7 @@ fi
 
 # Servisleri bu sürüme göre düzelt (2.7.0; --cek betiği yenileyince çağırır)
 if [ "$MOD" = "servis-esitle" ]; then
+  duzen_tazele
   cek_servis_esitle
   exit 0
 fi
@@ -4002,32 +4137,6 @@ liste_blogu() {
     "BRANSLAR=$(tirnak "$BRANSLAR")"
 }
 
-# ---------- Masaüstü düzeni (2.12.0) ----------
-duzen_arac_yaz() {
-  mkdir -p "$(dirname "$KOK$DUZEN_ARAC")" "$(dirname "$KOK$DUZEN_KANCA")"
-  duzen_kod > "$KOK$DUZEN_ARAC.yeni"
-  chmod 755 "$KOK$DUZEN_ARAC.yeni" && mv -f "$KOK$DUZEN_ARAC.yeni" "$KOK$DUZEN_ARAC"
-  # Kancayı /etc/X11/Xsession "set -e" ile okur: hata ya da takılma oturumu engellememeli (|| true, en çok 10 sn).
-  cat > "$KOK$DUZEN_KANCA" <<EOF
-# Tahta Ayar: kayıtlı masaüstü düzenini masaüstü başlamadan önce geri yükler
-if [ "\$(id -un)" = "$KULLANICI" ] && [ -r "$DUZEN_DOSYA" ] && [ -x "$DUZEN_ARAC" ]; then
-  if [ -n "\${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-    timeout -k 2 10 "$DUZEN_ARAC" uygula "$DUZEN_DOSYA" || true
-  else
-    GVFS_DISABLE_FUSE=1 timeout -k 2 10 dbus-run-session -- "$DUZEN_ARAC" uygula "$DUZEN_DOSYA" || true
-  fi
-fi
-EOF
-  chmod 644 "$KOK$DUZEN_KANCA"
-}
-
-duzen_kaldir() {
-  [ -f "$KOK$DUZEN_DOSYA" ] || [ -f "$KOK$DUZEN_KANCA" ] || return 0
-  rm -f "$KOK$DUZEN_KANCA" "$KOK$DUZEN_DOSYA" "$KOK$DUZEN_ARAC"
-  rmdir "$(dirname "$KOK$DUZEN_ARAC")" 2>/dev/null
-  echo "[OK] Masaüstü düzeni sabitlemesi kaldırıldı. Simgeler şimdiki yerinde kalır."
-}
-
 if [ "$MOD" = "duzen" ] || [ "$MOD" = "duzen-al" ]; then
   echo "== Tahta Ayar $SURUM · masaüstü düzeni =="
   if [ "$DUZEN_ISLEM" = "sil" ]; then duzen_kaldir; exit 0; fi
@@ -4087,6 +4196,7 @@ fi
 
 # Mod eşitleme: kilit kurulunca/kaldırılınca kilit çağırır, kurulum yolunu da kaydeder
 if [ "$MOD" = "esitle" ]; then
+  duzen_tazele
   eski_kurulum_tasi
   cek_servis_esitle
   if [ -n "$KURULUM_YOLU" ]; then
@@ -4340,7 +4450,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     # 2.7.0: uzaktan yönetim (açılış servisi, zil dinleyici, okul bilgisi ve sürüm işaretleri)
     systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
-    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$KURULUM_YOLU_DOSYA"
+    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$DUZEN_MODU" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$KURULUM_YOLU_DOSYA"
     rm -rf "$KOK$KILIT_DEPO"
     rm -rf /run/tahta-ayar
     systemctl daemon-reload
@@ -4420,7 +4530,7 @@ fi
 # ================= KUR =================
 echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
 eski_kurulum_tasi
-[ -f "$DUZEN_DOSYA" ] && duzen_arac_yaz  # kayıtlı düzen varsa geri yükleyici bu sürüme geçer
+duzen_tazele
 # Panelden gelen yer imleri kurulu araca kaydedilir: sonraki "Ayarları uygula" da bunları kullanır
 if [ "$MOD" = "yer-imleri" ] && [ -f "$KURULU_YOL" ]; then
   if blok_yaz "$KURULU_YOL" LISTELER "$(liste_blogu)" && bash -n "$KURULU_YOL"; then

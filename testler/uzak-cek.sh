@@ -439,6 +439,20 @@ dogrula "yeni katılan tahta düzeni kurar, işaret kalkar" '[ "$(alan "$SONUY" 
 echo '{}' > "$SONUY"; : > "$YENI"; echo '{}' > "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"; bash "$KURULU" --cek >/dev/null
 dogrula "kendi düzeni olan tahtanınki değişmez" '[ -z "$(alan "$SONUY" islem)" ]'; rm -f "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"
 
+echo "== Masaüstü düzeninin genel ayarı (2.16.0) =="
+MODU="$KOK/var/lib/tahta-kurulum/duzen-modu"
+modlu() { (cd "$PANO" && K="$GIZLI" M="$1" Z="$2" node --input-type=module -e "
+import { betikAdPaketi, betikDuzenPaketi } from './src/tahta/betikOkul.js'
+import { writeFileSync } from 'node:fs'
+const e = process.env, yaz = (d, p) => writeFileSync('$KOK/fs/' + d, JSON.stringify({ fields: { zarf: { stringValue: p.zarf } } }))
+yaz('ad-paket.json', betikAdPaketi({ okul: 'nimetullah', tahta: 'tahta-6a-abc123', ad: '6-A', duzenModu: e.M, zaman: Number(e.Z) }, e.K))
+yaz('duzen-paket.json', betikDuzenPaketi({ okul: 'nimetullah', mod: e.M, duzen: { v: 1, ekran: null, simgeler: [{ ad: 'eba.desktop', yer: '91,17' }], sabit: {}, gorunur: {} } }, e.K))"); }
+T0=$(( $(date +%s) * 1000 + 100000000 )); modlu pasif $T0; bash "$KURULU" --cek >/dev/null
+dogrula "ad belgesiyle pasif oldu, durumda görünüyor" '[ "$(cat "$MODU")" = pasif ] && bash "$KURULU" --durum | grep -q "\"masaustu_modu\": \"pasif\""'
+rm -f "$MODU"; echo '{}' > "$SONUY"; : > "$YENI"; rm -f "$KOK/fs/ad-paket.json"; bash "$KURULU" --cek >/dev/null
+dogrula "pasifken yeni katılan tahtaya düzen kurulmaz" '[ "$(cat "$MODU")" = pasif ] && [ -z "$(alan "$SONUY" islem)" ]'
+modlu kilitli $((T0+1)); bash "$KURULU" --cek >/dev/null; dogrula "yeniden kilitli" '[ "$(cat "$MODU")" = kilitli ]'
+
 echo "== Masaüstü düzeni paketi (2.13.0) =="
 rm -f "$D"; paket '{"okul":"nimetullah","surum":900,"adimlar":[],"duzen":{"v":1,"ekran":null,"simgeler":[{"ad":"eba.desktop","yer":"91,17"}],"sabit":{},"gorunur":{"home":true}}}'
 bash "$KURULU" --cek >/dev/null
