@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.18.0"
+SURUM="2.19.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -3361,6 +3361,11 @@ def uygula(g, alan, on):
                     yapilan.append(on + "betik v" + hedef)
                     gunluk("[OK] Betik v%s kuruldu." % hedef)
 
+    # 1b) Sıfırlama (2.19.0): yalnız bu tahtaya gönderilen pakette
+    if g.get("t") == "betik-tahta" and g.get("sifirla") in ("betik", "fabrika"):
+        topla("ayarlar geri alındı" if g["sifirla"] == "betik" else "fabrika ayarları", betik_cagir("--sifirla=" + g["sifirla"]))
+        yeniden = True
+
     # 2) Yer imleri (betiğe kaydedilir ve tarayıcılara uygulanır)
     imler = g.get("yerImleri")
     if isinstance(imler, list):
@@ -3470,7 +3475,7 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     gunluk("== %s %d uygulanıyor (okul %s, tahta %s) ==" % (ad, g["surum"], okul, tahta))
     # 2.17.0: tahta katılmadan önce gönderilmiş paketin ayarları uygulanmaz (kurulumda ne seçildiyse o kalır); yalnız yeni betik alınır.
     if katildi is not None and isinstance(g.get("zaman"), int) and g["zaman"] < katildi:
-        g = {**g, "adimlar": [], "yerImleri": None, "sistem": False, "duzen": None, "otoGiris": None}
+        g = {**g, "adimlar": [], "yerImleri": None, "sistem": False, "duzen": None, "otoGiris": None, "sifirla": None}
         gunluk("[BİLGİ] Paketin ayarları atlandı: tahta katılmadan önce gönderilmiş.")
         if not g.get("betik"):
             continue
@@ -3759,7 +3764,7 @@ try:
     g = zarf["govde"]
     if not isinstance(g, dict) or not imza_dogru(g, zarf["imza"], ayar["anahtar"]):
         red("imza tutmadı")
-    if g.get("t") not in ("betik-wol", "betik-guc", "betik-mesaj") or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
+    if g.get("t") not in ("betik-wol", "betik-guc", "betik-mesaj", "betik-istek") or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
         red("bu tahta için değil")
     guc = g.get("islem") if g["t"] == "betik-guc" else None
     if g["t"] == "betik-guc" and guc not in ("kapat", "yeniden-baslat", "kilit-kur"):
@@ -3769,7 +3774,10 @@ try:
         mesaj = g.get("metin")
         if not isinstance(mesaj, str) or not mesaj.strip() or len(mesaj) > 1000:
             red("bozuk istek")
-    macler, yanit, zaman = [] if guc or mesaj else g.get("macler"), g.get("yanit"), g.get("zaman")
+    istek = g.get("is") if g["t"] == "betik-istek" else None
+    if g["t"] == "betik-istek" and istek not in ("karart", "uyandir", "durum"):
+        red("bozuk istek")
+    macler, yanit, zaman = [] if guc or mesaj or istek else g.get("macler"), g.get("yanit"), g.get("zaman")
     if not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
             or not isinstance(macler, list) or len(macler) > 40 or not all(isinstance(m, str) and MAC.fullmatch(m) and m != "00:00:00:00:00:00" for m in macler):
         red("bozuk istek")
@@ -3852,6 +3860,33 @@ def mesaj_goster(metin):
     time.sleep(1.5)
     acik = subprocess.run(["systemctl", "is-active", "--quiet", "tahta-ayar-mesaj.service"]).returncode == 0
     return "tamam" if r.returncode == 0 and acik else "hata"
+# Panelden ekran karartma/uyandırma ve durum (2.19.0)
+if istek:
+    if istek == "durum":
+        try:
+            r = subprocess.run(["bash", KOK + e["W_KURULU"], "--durum"], capture_output=True, text=True, timeout=40)
+            d = json.loads(r.stdout.strip().splitlines()[-1])
+            d = {k: d.get(k) for k in ("surum", "kurulu_surum", "mod", "kurulum_yolu", "son_uygulama", "ayarlar", "ana_sayfa", "yer_imleri", "masaustu", "masaustu_modu")}
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError, AttributeError):
+            d = None
+        yanitla({"istek": "tamam" if d else "hata", "durum": d})
+        sys.exit(0)
+    if abs(time.time() * 1000 - zaman) > 600000:
+        sonuc = "saat"
+    elif KOK:
+        with open(KOK + "/ekran-giden", "a") as f:
+            f.write(istek + "\n")
+        sonuc = "tamam"
+    else:
+        o = oturum()
+        try:
+            sonuc = "oturum-yok" if not o else "tamam" if subprocess.run(["runuser", "-u", o[0], "--", "env", "DISPLAY=" + o[1], "XAUTHORITY=" + o[2],
+                        "xset", "dpms", "force", "off" if istek == "karart" else "on"], capture_output=True, timeout=15).returncode == 0 else "hata"
+        except (OSError, subprocess.SubprocessError):
+            sonuc = "hata"
+    print("[BİLGİ] Panelden ekran isteği (%s): %s." % (istek, sonuc))
+    yanitla({"istek": sonuc})
+    sys.exit(0)
 if mesaj:
     sonuc = "saat" if abs(time.time() * 1000 - zaman) > 600000 else mesaj_goster(mesaj.strip())
     print("[BİLGİ] Panelden mesaj: %s." % sonuc)
@@ -3956,6 +3991,7 @@ PY
         "wol "*) uzak_wol "${cevap#wol }" ;;
         "guc "*) uzak_wol "${cevap#guc }" ;;
         "mesaj "*) uzak_wol "${cevap#mesaj }" ;;
+        "istek "*) uzak_wol "${cevap#istek }" ;;
       esac
       sleep 1
     elif [ $k -eq 28 ]; then
@@ -4504,16 +4540,19 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
   for f in $FIREFOX_DOSYALARI; do
     geri_yukle "$f"
   done
-  geri_yukle "$GDM_CONF"
+  # 2.19.0: panelden sıfırlamada otomatik girişe dokunulmaz (panelde ayrı satırı var; tahta giriş ekranında kalmasın)
+  oto_kalsin=0; [ "$PANEL" -eq 1 ] && ! yonetilen_mi && oto_kalsin=1
+  [ "$oto_kalsin" -eq 1 ] || geri_yukle "$GDM_CONF"
   # Kilit kuruluysa ana lightdm.conf'un eski hali geri konmaz: içindeki autologin
   # satırı kilidin 99-tahta-kilit.conf dosyasını ezer, tahta açılmaz.
   if [ -f "$KILIT_LIGHTDM" ] && [ -f "$LIGHTDM_ANA.tahta-yedek" ]; then
     rm -f "$LIGHTDM_ANA.tahta-yedek"
     echo "[BİLGİ] $LIGHTDM_ANA olduğu gibi bırakıldı (otomatik giriş kilit uygulamasında)."
-  else
+  elif [ "$oto_kalsin" -eq 0 ]; then
     geri_yukle "$LIGHTDM_ANA"
   fi
   for f in "$LIGHTDM_CONF" "$EKRAN_BETIK" "$EKRAN_AUTOSTART" "$KAPANIS_CRON"; do
+    [ "$oto_kalsin" -eq 1 ] && [ "$f" = "$LIGHTDM_CONF" ] && continue
     if [ -f "$f" ]; then
       rm -f "$f"
       echo "[OK] Silindi: $f"
@@ -4550,7 +4589,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
   eski_kurulum_tasi
   if [ "$PANEL" -eq 1 ] || { yonetilen_mi && [ "$TAM_KALDIR" != "1" ]; }; then
     rm -f "$SON_GUNCELLEME" "$ATLANAN_SURUM"
-    echo "[BİLGİ] Tahtaya kurulu araç yerinde bırakıldı (kilit uygulaması kullanıyor)."
+    echo "[BİLGİ] Tahtaya kurulu araç ve panel bağlantısı yerinde bırakıldı."
   elif [ -f "$KURULU_YOL" ]; then
     systemctl disable --now tahta-ayar-guncelle.timer >/dev/null 2>&1
     systemctl disable tahta-ayar-uygula.service >/dev/null 2>&1
@@ -4569,6 +4608,8 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
   fi
   if yonetilen_mi; then
     echo "[OK] Tarayıcı ayarları ve tahta adı geri alındı. Otomatik giriş kilitte, dokunulmadı."
+  elif [ "$oto_kalsin" -eq 1 ]; then
+    echo "[OK] Tarayıcı ayarları ve tahta adı geri alındı. Otomatik girişe dokunulmadı."
   else
     rm -f "$OTO_GIRIS_ISARET"
     echo "[OK] Otomatik giriş, tarayıcı ayarları ve tahta adı geri alındı."

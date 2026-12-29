@@ -392,6 +392,19 @@ dogrula "yanlış imzalı mesaj gösterilmez" '[ ! -f "$KOK/run/tahta-ayar/mesaj
 Y="$(mesajzil "{$KIM,\"metin\":\"eski\",\"zaman\":$(( ($(date +%s) - 1200) * 1000 ))}")"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"; dinle
 dogrula "20 dakika önceki mesaj gösterilmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mesaj)" = saat ] && [ ! -f "$KOK/run/tahta-ayar/mesaj.json" ]'
 
+echo "== Panelden karart, uyandır, durum (2.19.0) =="
+rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
+istekzil() { (cd "$PANO" && G="$1" K="${2:-$GIZLI}" Z="$KOK/fs/zil" node --input-type=module -e "
+import { writeFileSync } from 'node:fs'
+import { istekYap } from './src/tahta/betikOkul.js'
+const r = istekYap(JSON.parse(process.env.G), process.env.K); writeFileSync(process.env.Z, r.govde); process.stdout.write(r.yanit)"); }
+Y="$(istekzil "{$KIM,\"is\":\"karart\"}")"; dinle; istekzil "{$KIM,\"is\":\"uyandir\"}" >/dev/null; dinle
+dogrula "ekran karartılır ve uyandırılır" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" istek)" = tamam ] && [ "$(tr "\n" " " < "$KOK/ekran-giden")" = "karart uyandir " ]'
+istekzil "{$KIM,\"is\":\"karart\"}" "$BASKA" >/dev/null; dinle
+dogrula "yanlış imzalı istek uygulanmaz" '[ "$(grep -c . "$KOK/ekran-giden")" = 2 ]'
+Y="$(istekzil "{$KIM,\"is\":\"durum\"}")"; dinle
+dogrula "durum: sürüm ve ayarlar döner, okul bilgisi dönmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.surum)" = "$(sed -n "s/^SURUM=\"\(.*\)\"$/\1/p" "$KURULU" | head -1)" ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.ayarlar)" ] && [ -z "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.uzak)" ]'
+
 echo "== Panelden kilit kurma (2.11.0) =="
 DEPO="$KOK/var/lib/tahta-kilit-depo"; rm -rf "$DEPO"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
 N0="$(grep -c . "$KOK/guc-giden")"
