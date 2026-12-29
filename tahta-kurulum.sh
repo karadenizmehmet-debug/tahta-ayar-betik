@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.19.0"
+SURUM="2.20.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -34,6 +34,7 @@ SURUM="2.19.0"
 #   tahta-ayar --oto-giris-panel=ac|kapat         -> 2.15.0: aynısı, panelin imzalı paketinden (kilitsiz tahta)
 #   tahta-ayar --durum                            -> salt okunur, root gerekmez
 #   tahta-ayar --sifirla=betik | --sifirla=fabrika
+#   tahta-ayar --sifirla=secili:chrome,firefox,varsayilan,duzen   -> 2.20.0: yalnız seçilenler geri alınır
 #   tahta-ayar --cek                             -> kilitsiz okul (2.5.0): panelin imzalı okul paketini
 #                                                   Firestore'dan okur, yeniyse bir kez uygular, sonucu yazar.
 #                                                   2.6.0: ardından bu tahtaya özel paketi (betikPaket/<okul>--<tahta>)
@@ -2218,6 +2219,7 @@ GUC_ISLEM=""
 DUZEN_ISLEM=""
 DUZEN_GELEN=""
 OTO_GIRIS_ISLEM=""
+SIFIR_SECIM=""
 PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
@@ -2234,6 +2236,10 @@ for arg in "$@"; do
     --kaldir) MOD="sifirla"; MOD_VERILDI=1; TAM_KALDIR=1 ;;
     --sifirla=betik) MOD="sifirla"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --sifirla=fabrika) MOD="fabrika"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
+    --sifirla=secili:*)
+      MOD="sifirla"; MOD_VERILDI=1; JSON=1; PANEL=1; SIFIR_SECIM=" $(printf '%s' "${arg#*:}" | tr ',' ' ') "
+      [ -n "${SIFIR_SECIM// /}" ] || MOD="gecersiz"
+      for a in $SIFIR_SECIM; do case "$a" in chrome|firefox|varsayilan|duzen) ;; *) MOD="gecersiz" ;; esac; done ;;
     --sifirla=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --fabrika) MOD="fabrika"; MOD_VERILDI=1 ;;
     --duzen=kaydet|--duzen=kaydet-cubuk|--duzen=sil) MOD="duzen"; MOD_VERILDI=1; DUZEN_ISLEM="${arg#*=}" ;;
@@ -3365,6 +3371,12 @@ def uygula(g, alan, on):
     if g.get("t") == "betik-tahta" and g.get("sifirla") in ("betik", "fabrika"):
         topla("ayarlar geri alındı" if g["sifirla"] == "betik" else "fabrika ayarları", betik_cagir("--sifirla=" + g["sifirla"]))
         yeniden = True
+    # Seçmeli (2.20.0): ["chrome", "duzen"] gibi
+    elif g.get("t") == "betik-tahta" and isinstance(g.get("sifirla"), list) and g["sifirla"]:
+        AD = {"chrome": "Chrome", "firefox": "Firefox", "varsayilan": "varsayılan tarayıcı", "duzen": "masaüstü düzeni"}
+        sec = [a for a in AD if a in g["sifirla"]]
+        if sec:
+            topla(", ".join(AD[a] for a in sec) + " geri alındı", betik_cagir("--sifirla=secili:" + ",".join(sec)))
 
     # 2) Yer imleri (betiğe kaydedilir ve tarayıcılara uygulanır)
     imler = g.get("yerImleri")
@@ -4156,7 +4168,7 @@ oto_giris_kapat() {
 }
 
 if [ "$MOD" = "gecersiz" ]; then
-  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika, --esitle=panel|usb, --duzen=kaydet|kaydet-cubuk|sil ya da --oto-giris=ac|kapat olmalı."
+  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika|secili:chrome,firefox,varsayilan,duzen, --esitle=panel|usb, --duzen=kaydet|kaydet-cubuk|sil ya da --oto-giris=ac|kapat olmalı."
   exit 1
 fi
 if [ -n "$YER_IMI_HATA" ]; then
@@ -4524,6 +4536,9 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
   echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
   echo "== Bu betiğin ayarları geri alınıyor =="
   isaret betik-sil
+  # Seçmeli geri alma (2.20.0): SIFIR_SECIM boşsa hepsi
+  geri_mi() { [ -z "$SIFIR_SECIM" ] || case "$SIFIR_SECIM" in *" $1 "*) true ;; *) false ;; esac; }
+  if geri_mi chrome; then
   for d in $CHROME_DIZINLERI; do
     if [ -f "$d/$CHROME_DOSYA" ]; then
       rm -f "$d/$CHROME_DOSYA"
@@ -4537,9 +4552,13 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
       [ -d "$ev/$k" ] && chrome_imleri "$ad" "$k" sil
     done
   done
+  fi
+  if geri_mi firefox; then
   for f in $FIREFOX_DOSYALARI; do
     geri_yukle "$f"
   done
+  fi
+  if [ -z "$SIFIR_SECIM" ]; then
   # 2.19.0: panelden sıfırlamada otomatik girişe dokunulmaz (panelde ayrı satırı var; tahta giriş ekranında kalmasın)
   oto_kalsin=0; [ "$PANEL" -eq 1 ] && ! yonetilen_mi && oto_kalsin=1
   [ "$oto_kalsin" -eq 1 ] || geri_yukle "$GDM_CONF"
@@ -4558,8 +4577,10 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
       echo "[OK] Silindi: $f"
     fi
   done
-  duzen_kaldir
+  fi
+  geri_mi duzen && duzen_kaldir
   # Varsayılan tarayıcı
+  if geri_mi varsayilan; then
   geri_yukle "$MIMEAPPS_SISTEM"
   getent passwd | while IFS=: read -r ad _ uid _ _ ev _; do
     [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -n "$ev" ] && [ "$ev" != "/" ] || continue
@@ -4576,6 +4597,13 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
       echo "[OK] $alt eski haline döndü."
     fi
   done
+  fi
+  if [ -n "$SIFIR_SECIM" ]; then
+    A=""
+    for a in $SIFIR_SECIM; do case "$a" in chrome) A="$A, Chrome" ;; firefox) A="$A, Firefox" ;; varsayilan) A="$A, varsayılan tarayıcı" ;; duzen) A="$A, masaüstü düzeni" ;; esac; done
+    echo "[OK] Geri alındı: ${A#, }. Öteki ayarlar değişmedi."
+    exit 0
+  fi
   # Tahta adı
   if [ -f "$DURUM_DIZIN/eski-ad" ]; then
     eski="$(cat "$DURUM_DIZIN/eski-ad")"

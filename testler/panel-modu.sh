@@ -62,7 +62,7 @@ CIKTI="$(bash "$BETIK" --durum)"
 dogrula "durum: kaynak betik" '[ "$(alan "$CIKTI" ayarlar.otomatik_giris_kaynagi)" = betik ]'
 
 echo "== 4) Geçersiz seçenekler JSON hata verir =="
-for a in --sifirla=her-sey --esitle=uzaktan; do
+for a in --sifirla=her-sey --sifirla=secili: --sifirla=secili:chrome,saat --esitle=uzaktan; do
   CIKTI="$(bash "$BETIK" "$a")"; RC=$?
   dogrula "$a -> rc=1, sonuc hata" '[ "$RC" -eq 1 ] && [ "$(alan "$CIKTI" sonuc)" = hata ]'
 done

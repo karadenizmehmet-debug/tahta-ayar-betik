@@ -392,6 +392,12 @@ dogrula "yanlış imzalı mesaj gösterilmez" '[ ! -f "$KOK/run/tahta-ayar/mesaj
 Y="$(mesajzil "{$KIM,\"metin\":\"eski\",\"zaman\":$(( ($(date +%s) - 1200) * 1000 ))}")"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"; dinle
 dogrula "20 dakika önceki mesaj gösterilmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mesaj)" = saat ] && [ ! -f "$KOK/run/tahta-ayar/mesaj.json" ]'
 
+echo "== Seçmeli geri alma paketi (2.20.0) =="
+TD="$KOK/fs/durum-$UZUN--t-0123456789.json"; echo '{}' > "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"
+paket "{$KIM,\"surum\":900,\"sifirla\":[\"duzen\"]}" "" "$GIZLI" tahta-paket.json; bash "$KURULU" --cek >/dev/null
+dogrula "yalnız seçilen geri alınır, sonuç panele yazılır" '[ ! -e "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json" ] && oz "$TD" ozet | grep -q "masaüstü düzeni geri alındı" && [ -f "$KOK/etc/tahta-ayar/uzak.json" ]'
+rm -f "$KOK/fs/tahta-paket.json"
+
 echo "== Panelden karart, uyandır, durum (2.19.0) =="
 rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
 istekzil() { (cd "$PANO" && G="$1" K="${2:-$GIZLI}" Z="$KOK/fs/zil" node --input-type=module -e "
