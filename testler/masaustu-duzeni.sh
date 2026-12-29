@@ -33,7 +33,28 @@ dogrula "a yerinde" '[ "$(yer a.desktop)" = 871,417 ]'
 dogrula "silinen b geri geldi, yerinde ve çalışır" '[ -x "$D/b.desktop" ] && [ "$(yer b.desktop)" = 1001,417 ]'
 dogrula "c yerinde" '[ "$(yer c.desktop)" = 621,17 ]'
 dogrula "yeni dosya duruyor, başka karede" '[ "$(cat "$D/yeni.txt")" = ders ] && [ -n "$(yer yeni.txt)" ] && [ "$(yer yeni.txt)" != 871,417 ]'
-echo "== 3) Bozuk dosya, başka kullanıcı, kaldırma =="
+echo "== 3) Panele ver, başka tahtaya kur (2.13.0) =="
+al() { python3 -c 'import json,sys
+v=json.loads(sys.argv[1])
+for k in sys.argv[2].split("."): v=v.get(k) if isinstance(v,dict) else None
+print(json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else v)' "$1" "$2"; }
+echo eski > /usr/local/lib/tahta-ayar/tahta-duzen   # araç eski sürümden kalmış olsa da durum okunur
+S="$(setpriv --reuid=65534 --regid=65534 --clear-groups bash "$BETIK" --durum)"; al "$S" masaustu > /tmp/giden.json; chmod 600 /tmp/giden.json
+dogrula "durum düzeni verir, öğretmen dosyasının adı yok" 'grep -q "\"a.desktop\", \"yer\": \"871,417\"" /tmp/giden.json && ! grep -q yeni.txt /tmp/giden.json'
+bash "$BETIK" --duzen=sil >/dev/null; rm -rf $EV/.config/nemo $EV/.local/share/gvfs-metadata "$D"; ogr mkdir -p "$D/Gelen"; ogr bash -c 'echo not > "$1"' _ "$D/benim.txt"
+ogr bash -c 'printf "[Desktop Entry]\nType=Application\nName=A2\nExec=baska\n" > "$1"; chmod +x "$1"' _ "$D/a.desktop"
+printf '[Desktop Entry]\nType=Application\nName=b\nExec=true\nIcon=folder\n' > /usr/share/applications/b.desktop   # c kurulu değil
+nemo; C="$(bash "$BETIK" --duzen-al=@/tmp/giden.json)"; echo "    $C"
+dogrula "uyarıyla kuruldu, c atlandı" '[ "$(al "$C" islem)" = masaustu ] && [ "$(al "$C" sonuc)" = uyari ] && al "$C" uyarilar | grep -q "1 kısayol atlandı: c"'
+oturum >/dev/null; nemo
+dogrula "a yerinde, tahtanın kendi kısayolu değişmedi" '[ "$(yer a.desktop)" = 871,417 ] && grep -q baska "$D/a.desktop"'
+dogrula "b kurulu uygulamadan eklendi" '[ -x "$D/b.desktop" ] && [ "$(yer b.desktop)" = 1001,417 ] && [ "$(stat -c %U "$D/b.desktop")" = ogretmen ]'
+dogrula "c yok, öğretmen dosyası duruyor" '[ ! -e "$D/c.desktop" ] && [ "$(cat "$D/benim.txt")" = not ]'
+cp $J /tmp/once.json
+for b in '{"v":1,"simgeler":[{"ad":"../x.desktop","yer":"1,1"}],"sabit":{},"gorunur":{}}' '{"v":1,"simgeler":[{"ad":"gizli.txt","yer":"1,1"}],"sabit":{},"gorunur":{}}' 'bozuk'; do echo "$b" > /tmp/b.json
+  C="$(bash "$BETIK" --duzen-al=@/tmp/b.json)"; dogrula "bozuk düzen reddedilir, eskisi kalır (${b:0:40})" '[ "$(al "$C" sonuc)" = hata ] && cmp -s $J /tmp/once.json'; done
+rm -f /usr/share/applications/b.desktop
+echo "== 4) Bozuk dosya, başka kullanıcı, kaldırma =="
 cp $J /tmp/duzen-yedek; echo bozuk > $J; dogrula "bozuk düzen oturumu durdurmaz" '[ "$(oturum)" = ACILDI ]'; cp /tmp/duzen-yedek $J
 dogrula "başka kullanıcıda çalışmaz" '[ "$(sh -ec ". $K; echo ACILDI")" = ACILDI ] && [ ! -e /root/Desktop/b.desktop ]'
 bash "$BETIK" --duzen=sil >/dev/null; dogrula "sil: dosyalar gitti, simge yeri kaldı" '[ ! -e $J ] && [ ! -e $K ] && [ ! -e /usr/local/lib/tahta-ayar/tahta-duzen ] && [ "$(yer a.desktop)" = 871,417 ]'

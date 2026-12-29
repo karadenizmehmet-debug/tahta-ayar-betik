@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.12.0"
+SURUM="2.13.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -29,6 +29,7 @@ SURUM="2.12.0"
 # Panel yolu (kilit uygulamasının root yardımcısı çağırır, 2.2.0). Çıktı tek satır JSON:
 #   tahta-ayar --uygula [--adimlar=chrome,firefox,varsayilan,klasor,temizlik,saat]
 #   tahta-ayar --yer-imleri='[{"ad":"EBA","url":"https://www.eba.gov.tr"}]'  (ya da =@dosya)
+#   tahta-ayar --duzen-al=@dosya                  -> 2.13.0: panelden gelen masaüstü düzeni (simge adları ve yerleri)
 #   tahta-ayar --durum                            -> salt okunur, root gerekmez
 #   tahta-ayar --sifirla=betik | --sifirla=fabrika
 #   tahta-ayar --cek                             -> kilitsiz okul (2.5.0): panelin imzalı okul paketini
@@ -2142,6 +2143,7 @@ SISTEM_GUNCELLE=0
 GUNCELLENEN=0
 GUC_ISLEM=""
 DUZEN_ISLEM=""
+DUZEN_GELEN=""
 PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
@@ -2162,6 +2164,7 @@ for arg in "$@"; do
     --fabrika) MOD="fabrika"; MOD_VERILDI=1 ;;
     --duzen=kaydet|--duzen=kaydet-cubuk|--duzen=sil) MOD="duzen"; MOD_VERILDI=1; DUZEN_ISLEM="${arg#*=}" ;;
     --duzen=*) MOD="gecersiz"; MOD_VERILDI=1 ;;
+    --duzen-al=@*) MOD="duzen-al"; MOD_VERILDI=1; JSON=1; PANEL=1; DUZEN_GELEN="${arg#*=@}" ;;
     --guncelle) MOD="guncelle"; MOD_VERILDI=1 ;;
     --guncelle-oto) MOD="guncelle"; MOD_VERILDI=1; OTO=1 ;;
     --geri-al) MOD="geri-al"; MOD_VERILDI=1 ;;
@@ -2365,6 +2368,323 @@ WantedBy=multi-user.target"
   return 0
 }
 
+# Masaüstü düzeni aracının kodu (2.12.0). Durum buradan çalıştırır: tahtadaki kopya eski sürümden kalmış olabilir.
+duzen_kod() {
+  cat <<'PY'
+#!/usr/bin/python3
+# Tahta Ayar: masaüstü düzeni (2.12.0). Oturumun sahibi olarak çalışır, root gerekmez.
+#   tahta-duzen oku [--cubuk]     -> şimdiki düzeni JSON olarak yazar
+#   tahta-duzen kur <eski dosya>  -> panelden gelen düzeni (stdin) bu tahtanın kısayollarıyla tamamlayıp yazar (2.13.0)
+#   tahta-duzen uygula <dosya>    -> düzeni geri yükler (oturum açılırken, masaüstü başlamadan önce)
+# Öğretmenin dosyalarını silmez ve değiştirmez. Yalnız simge yerleri, eksik kısayollar ve seçildiyse görev çubuğu.
+import base64, json, os, re, subprocess, sys, time
+import gi
+from gi.repository import Gio, GLib
+
+EV = os.path.expanduser("~")
+NEMO = os.path.join(EV, ".config/nemo/desktop-metadata")
+YER, YER_ZAMAN = "nemo-icon-position", "nemo-icon-position-timestamp"
+SABIT = ("home", "trash", "computer", "network")
+NEMO_AYAR = ("show-desktop-icons", "computer-icon-visible", "home-icon-visible", "trash-icon-visible", "network-icon-visible",
+             "volumes-visible", "use-desktop-grid", "desktop-layout", "horizontal-grid-adjust", "vertical-grid-adjust")
+CUBUK_AYAR = ("panels-enabled", "panels-height", "panels-autohide", "panel-zone-icon-sizes", "panel-zone-symbolic-icon-sizes",
+              "panel-zone-text-sizes", "enabled-applets", "next-applet-id", "favorite-apps")
+APPLET_KOK = (".config/cinnamon/spices", ".cinnamon/configs")
+EN_BUYUK = 256 * 1024
+UYGULAMALAR = ("/usr/share/applications", "/usr/local/share/applications", "/var/lib/flatpak/exports/share/applications")
+KLASORLER = ("Öğretmen Dosyaları", "Gelen")
+
+
+def masaustu():
+    try:
+        y = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        y = ""
+    if y and os.path.isdir(y) and os.path.realpath(y) != os.path.realpath(EV):
+        return y
+    return next((os.path.join(EV, a) for a in ("Masaüstü", "Desktop") if os.path.isdir(os.path.join(EV, a))), None)
+
+
+def ayar(sema):
+    k = Gio.SettingsSchemaSource.get_default()
+    s = k.lookup(sema, True) if k else None
+    return (Gio.Settings.new(sema), set(s.list_keys())) if s else (None, set())
+
+
+def ayar_oku(sema, anahtarlar):
+    s, var = ayar(sema)
+    return {a: s.get_value(a).print_(True) for a in anahtarlar if a in var}
+
+
+def ayar_yaz(sema, degerler, anahtarlar):
+    s, var = ayar(sema)
+    for a, d in degerler.items():
+        if a not in var or a not in anahtarlar:
+            continue
+        eski = s.get_value(a)
+        try:
+            yeni = GLib.Variant.parse(eski.get_type(), d, None, None)
+        except GLib.Error:
+            continue
+        if not eski.equal(yeni):
+            s.set_value(a, yeni)
+    if s:
+        Gio.Settings.sync()
+
+
+def ust(yol):
+    """Dosyanın masaüstü bilgileri: {ad: değer} (metadata:: öneki olmadan)."""
+    try:
+        b = Gio.File.new_for_path(yol).query_info("metadata::*", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None)
+    except GLib.Error:
+        return {}
+    return {a.split("::", 1)[1]: b.get_attribute_string(a) for a in b.list_attributes("metadata")
+            if b.get_attribute_type(a) == Gio.FileAttributeType.STRING}
+
+
+def ust_yaz(yol, ad, deger):
+    Gio.File.new_for_path(yol).set_attribute_string("metadata::" + ad, deger, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None)
+
+
+def ust_sil(yol, *adlar):
+    # PyGObject boş değerle öznitelik silemiyor, gio komutu siler
+    for a in adlar:
+        subprocess.run(["gio", "set", "-n", "-t", "unset", yol, "metadata::" + a], capture_output=True, timeout=5)
+
+
+def nemo_ac():
+    k = GLib.KeyFile()
+    try:
+        k.load_from_file(NEMO, GLib.KeyFileFlags.KEEP_COMMENTS)
+    except GLib.Error:
+        pass
+    return k
+
+
+def kf(k, grup, ad):
+    try:
+        return k.get_string(grup, ad)
+    except GLib.Error:
+        return None
+
+
+def yer_coz(s):
+    m = re.fullmatch(r"(-?\d+),(-?\d+)", s or "")
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def kisayol_oku(yol):
+    if os.path.islink(yol):
+        return {"baglanti": os.readlink(yol)}
+    if os.path.isfile(yol) and os.path.getsize(yol) <= EN_BUYUK:
+        with open(yol, "rb") as f:
+            return {"icerik": base64.b64encode(f.read()).decode(), "calisir": bool(os.stat(yol).st_mode & 0o100)}
+    return {}
+
+
+def ekran():
+    """Bağlı ekranın çözünürlüğü (en, boy). Birden çok ekran varsa ya da okunamazsa None."""
+    bulunan = []
+    try:
+        for ad in sorted(os.listdir("/sys/class/drm")):
+            y = os.path.join("/sys/class/drm", ad)
+            try:
+                if open(os.path.join(y, "status")).read().strip() == "connected":
+                    m = re.match(r"(\d+)x(\d+)", open(os.path.join(y, "modes")).read())
+                    if m:
+                        bulunan.append((int(m[1]), int(m[2])))
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return bulunan[0] if len(bulunan) == 1 else None
+
+
+def ver(kaynak):
+    """Kayıtlı düzenin panele giden hâli: yalnız kısayol adları, bilinen klasörler ve yerleri. Öğretmen dosyalarının adı gitmez."""
+    try:
+        with open(kaynak, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    uygun = lambda y: bool(re.fullmatch(r"\d{1,5},\d{1,5}", y or ""))
+    e = ekran()
+    return {"v": 1, "ekran": "%dx%d" % e if e else None,
+            "simgeler": [{"ad": a, "yer": s["yer"]} for a, s in d["simgeler"].items() if uygun(s.get("yer")) and len(a) <= 120 and (a.endswith(".desktop") or a in KLASORLER)][:80],
+            "sabit": {g: s["yer"] for g, s in d["sabit"].items() if g in SABIT and uygun(s.get("yer"))},
+            "gorunur": {g: d.get("nemo", {}).get(g + "-icon-visible") == "true" for g in SABIT}}
+
+
+def kur(eski):
+    g = json.load(sys.stdin)
+    yer = lambda y: isinstance(y, str) and re.fullmatch(r"\d{1,5},\d{1,5}", y)
+    if not (isinstance(g, dict) and g.get("v") == 1 and isinstance(g.get("simgeler"), list) and 1 <= len(g["simgeler"]) <= 80
+            and all(isinstance(x, dict) and isinstance(x.get("ad"), str) and 1 <= len(x["ad"]) <= 120 and not re.search(r"[/\x00-\x1f\x7f]", x["ad"])
+                    and not x["ad"].startswith(".") and (x["ad"].endswith(".desktop") or x["ad"] in KLASORLER) and yer(x.get("yer")) for x in g["simgeler"])
+            and isinstance(g.get("sabit"), dict) and all(k in SABIT and yer(v) for k, v in g["sabit"].items())
+            and isinstance(g.get("gorunur"), dict) and all(k in SABIT and isinstance(v, bool) for k, v in g["gorunur"].items())):
+        sys.exit("gelen düzen bozuk")
+    dizin = masaustu()
+    if not dizin:
+        sys.exit("masaüstü klasörü bulunamadı")
+    uyari, atlanan, simgeler = [], [], {}
+    m, e = re.fullmatch(r"(\d{3,5})x(\d{3,5})", g.get("ekran") or ""), ekran()
+    if m and e and (int(m[1]), int(m[2])) != e:
+        fark = "Ekran çözünürlüğü farklı: düzen %s, bu tahta %dx%d." % (m[0], *e)
+        if e[0] < int(m[1]) or e[1] < int(m[2]):
+            sys.exit(fark + " Simgeler ekrana sığmayabilir, bu tahtada düzeni ayrı kaydedin.")
+        uyari.append(fark)
+    for x in g["simgeler"]:
+        ad, yol = x["ad"], os.path.join(dizin, x["ad"])
+        s = {"yer": x["yer"], "monitor": "0", "olcek": "1"}
+        if ad.endswith(".desktop"):
+            if os.path.lexists(yol):
+                s.update(kisayol_oku(yol))
+                t = ust(yol).get("trusted")
+                if t:
+                    s["guvenilir"] = t
+            else:
+                kaynak = next((os.path.join(u, ad) for u in UYGULAMALAR if os.path.isfile(os.path.join(u, ad))), None)
+                if not kaynak:
+                    atlanan.append(ad[:-8])
+                    continue
+                with open(kaynak, "rb") as f:
+                    s.update(icerik=base64.b64encode(f.read(EN_BUYUK)).decode(), calisir=True)
+        elif not os.path.isdir(yol):
+            continue
+        simgeler[ad] = s
+    if atlanan:
+        uyari.append("Bu tahtada kurulu olmayan %d kısayol atlandı: %s." % (len(atlanan), ", ".join(atlanan)[:150]))
+    d = {"v": 1, "zaman": int(time.time()), "simgeler": simgeler, "sabit": {k: {"yer": v, "monitor": "0", "olcek": "1"} for k, v in g["sabit"].items()},
+         "nemo": {k + "-icon-visible": "true" if v else "false" for k, v in g["gorunur"].items()}, "hizali": "true", "kaynak": "panel", "uyari": uyari}
+    # Bu tahtada görev çubuğu sabitlenmişse öyle kalır
+    try:
+        with open(eski, encoding="utf-8") as f:
+            c = json.load(f).get("cubuk")
+        if c:
+            d["cubuk"] = c
+    except (OSError, ValueError):
+        pass
+    print(json.dumps(d, ensure_ascii=False))
+
+
+def oku(cubuk):
+    dizin = masaustu()
+    if not dizin:
+        sys.exit("masaüstü klasörü bulunamadı")
+    simgeler = {}
+    for ad in sorted(os.listdir(dizin)):
+        if ad.startswith("."):
+            continue
+        yol = os.path.join(dizin, ad)
+        u = ust(yol)
+        s = {}
+        if yer_coz(u.get(YER)):
+            s = {"yer": u[YER], "monitor": u.get("monitor", "0"), "olcek": u.get("icon-scale", "1")}
+        if ad.endswith(".desktop"):
+            s.update(kisayol_oku(yol))
+            if u.get("trusted"):
+                s["guvenilir"] = u["trusted"]
+        if s:
+            simgeler[ad] = s
+    k = nemo_ac()
+    sabit = {g: {"yer": kf(k, g, YER), "monitor": kf(k, g, "monitor") or "0", "olcek": kf(k, g, "icon-scale") or "1"}
+             for g in SABIT if yer_coz(kf(k, g, YER))}
+    d = {"v": 1, "zaman": int(time.time()), "simgeler": simgeler, "sabit": sabit, "nemo": ayar_oku("org.nemo.desktop", NEMO_AYAR),
+         "hizali": kf(k, "desktop-monitor-0", "nemo-icon-view-keep-aligned") or "true"}
+    if cubuk:
+        a = ayar_oku("org.cinnamon", CUBUK_AYAR)
+        dosyalar = {}
+        for kok in APPLET_KOK:
+            for uid in sorted(set(re.findall(r":([^:'/]+@[^:'/]+)(?=[:'])", a.get("enabled-applets", "")))):
+                y = os.path.join(EV, kok, uid)
+                for ad in sorted(os.listdir(y)) if os.path.isdir(y) else []:
+                    t = os.path.join(y, ad)
+                    if ad.endswith(".json") and os.path.isfile(t) and os.path.getsize(t) <= EN_BUYUK:
+                        with open(t, encoding="utf-8") as f:
+                            dosyalar[os.path.join(kok, uid, ad)] = f.read()
+        if a:
+            d["cubuk"] = {"ayar": a, "dosyalar": dosyalar}
+    print(json.dumps(d, ensure_ascii=False))
+
+
+def uygula(kaynak):
+    with open(kaynak, encoding="utf-8") as f:
+        d = json.load(f)
+    dizin = masaustu()
+    if not dizin:
+        return
+    simdi = str(int(time.time()))
+    dolu = [yer_coz(s.get("yer")) for s in list(d["simgeler"].values()) + list(d["sabit"].values())]
+    dolu = [y for y in dolu if y]
+    # Izgara aralığı 100 px civarında: bundan yakını aynı kare sayılır
+    cakisir = lambda y: bool(y) and any(abs(y[0] - a) < 50 and abs(y[1] - b) < 50 for a, b in dolu)
+    for ad, s in d["simgeler"].items():
+        if "/" in ad or ad in (".", ".."):
+            continue
+        yol = os.path.join(dizin, ad)
+        try:
+            if not os.path.lexists(yol):
+                if "baglanti" in s:
+                    os.symlink(s["baglanti"], yol)
+                elif "icerik" in s:
+                    fd = os.open(yol, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755 if s.get("calisir") else 0o644)
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(base64.b64decode(s["icerik"]))
+                else:
+                    continue
+                if s.get("guvenilir"):
+                    ust_yaz(yol, "trusted", s["guvenilir"])
+            if s.get("yer"):
+                for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
+                    ust_yaz(yol, a, v)
+        except (OSError, GLib.Error) as e:
+            print("atlandı: %s (%s)" % (ad, e), file=sys.stderr)
+    # Sonradan gelen dosya kayıtlı bir simgenin yerindeyse yeri boşaltılır, Nemo onu boş bir kareye koyar
+    for ad in os.listdir(dizin):
+        if ad in d["simgeler"] or ad.startswith("."):
+            continue
+        yol = os.path.join(dizin, ad)
+        if cakisir(yer_coz(ust(yol).get(YER))):
+            ust_sil(yol, YER, YER_ZAMAN)
+    k = nemo_ac()
+    k.set_string("desktop-monitor-0", "nemo-icon-view-keep-aligned", d["hizali"])
+    # Otomatik düzenleme açık kalırsa kayıtlı yerler yok sayılır
+    k.set_string("desktop-monitor-0", "nemo-icon-view-auto-layout", "false")
+    k.set_string("desktop-monitor-0", "nemo-icon-view-layout-timestamp", simdi)
+    for g, s in d["sabit"].items():
+        for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
+            k.set_string(g, a, v)
+    for g in k.get_groups()[0]:
+        if g.endswith(".volume") and cakisir(yer_coz(kf(k, g, YER))):
+            k.remove_key(g, YER)
+    os.makedirs(os.path.dirname(NEMO), exist_ok=True)
+    GLib.file_set_contents(NEMO, k.to_data()[0].encode())
+    ayar_yaz("org.nemo.desktop", d.get("nemo", {}), NEMO_AYAR)
+    c = d.get("cubuk")
+    if c:
+        for ad, icerik in c["dosyalar"].items():
+            if ".." in ad.split("/") or not ad.startswith(APPLET_KOK):
+                continue
+            yol = os.path.join(EV, ad)
+            os.makedirs(os.path.dirname(yol), exist_ok=True)
+            GLib.file_set_contents(yol, icerik.encode())
+        ayar_yaz("org.cinnamon", c["ayar"], CUBUK_AYAR)
+
+
+if sys.argv[1:2] == ["oku"]:
+    oku("--cubuk" in sys.argv)
+elif sys.argv[1:2] == ["ver"] and len(sys.argv) == 3:
+    print(json.dumps(ver(sys.argv[2]), ensure_ascii=False))
+elif sys.argv[1:2] == ["kur"] and len(sys.argv) == 3:
+    kur(sys.argv[2])
+elif sys.argv[1:2] == ["uygula"] and len(sys.argv) == 3:
+    uygula(sys.argv[2])
+else:
+    sys.exit("kullanım: tahta-duzen oku [--cubuk] | ver <dosya> | kur <eski dosya> | uygula <dosya>")
+PY
+}
+
 # ---------- Durum (salt okunur, JSON) ----------
 if [ "$MOD" = "durum" ]; then
   KURULU_SURUM="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
@@ -2379,6 +2699,7 @@ if [ "$MOD" = "durum" ]; then
   D_ANASAYFA="$ANASAYFA_VARSAYILAN" D_IMLER="$YER_IMLERI" D_SON="$KOK$SON_UYGULAMA" \
   D_LIGHTDM50="$KOK$LIGHTDM_CONF" D_KILIT="$KOK$KILIT_LIGHTDM" D_ZAMAN="$KOK$GUNCELLE_ZAMAN" D_UYGULA="$KOK$UYGULA_SERVIS" \
   D_KANAL="$KOK$AYAR_DIZIN/kanal" D_MOD="$(yonetilen_mi && echo yonetilen || echo tek-basina)" \
+  D_DUZEN="$([ -f "$KOK$DUZEN_DOSYA" ] && timeout 10 python3 <(duzen_kod) ver "$KOK$DUZEN_DOSYA" 2>/dev/null)" \
   D_YOL="$KOK$KURULUM_YOLU_DOSYA" D_UZAK="$KOK$UZAK_AYAR" D_UZAK_SURUM="$KOK$UZAK_SURUM" D_UZAK_TAHTA_SURUM="$KOK$UZAK_TAHTA_SURUM" D_SON_CEK="$KOK$SON_CEK" python3 - <<'PY'
 import json, os, socket
 e = os.environ
@@ -2403,6 +2724,11 @@ def oto_kul(y):
 oto_kilit, oto_betik = oto_kul(e["D_KILIT"]), oto_kul(e["D_LIGHTDM50"])
 oto = oto_kilit or oto_betik
 yol = (oku(e["D_YOL"]) or "").strip()
+# 2.13.0: sabitlenmiş masaüstü düzeni (panel buradan alıp öteki tahtalara gönderir); yoksa null
+try:
+    duzen = json.loads(e["D_DUZEN"] or "null")
+except ValueError:
+    duzen = None
 print(json.dumps({
     "islem": "durum",
     "sonuc": "tamam",
@@ -2423,6 +2749,7 @@ print(json.dumps({
     },
     "ana_sayfa": e["D_ANASAYFA"],
     "yer_imleri": imler,
+    "masaustu": duzen,
     "kanal": (oku(e["D_KANAL"]) or "kararli").strip(),
     "parola_izi": e["D_IZ"] == "1",
     "tahta": socket.gethostname(),
@@ -2830,6 +3157,16 @@ def uygula(g, alan, on):
         finally:
             os.remove(imdosya)
 
+    # 2b) Masaüstü düzeni (2.13.0): simgeler bir sonraki oturum açılışında yerine geçer
+    if isinstance(g.get("duzen"), dict):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump(g["duzen"], f, ensure_ascii=False)
+            dzdosya = f.name
+        try:
+            topla("masaüstü düzeni", betik_cagir("--duzen-al=@" + dzdosya))
+        finally:
+            os.remove(dzdosya)
+
     # 3) Ayar adımları (yalnız panelin beyaz listesi)
     izinli = e["C_PANEL_ADIMLARI"].split()
     adimlar = [a for a in (g.get("adimlar") or []) if a in izinli]
@@ -2921,9 +3258,9 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     if katildi is not None and g.get("sistem") is True and isinstance(g.get("zaman"), int) and g["zaman"] < katildi:
         g = {**g, "sistem": False}
         gunluk("[BİLGİ] Sistem güncellemesi atlandı: paket tahta katılmadan önce gönderilmiş.")
-        if not (g.get("betik") or g.get("adimlar") or isinstance(g.get("yerImleri"), list)):
+        if not (g.get("betik") or g.get("adimlar") or isinstance(g.get("yerImleri"), list) or isinstance(g.get("duzen"), dict)):
             continue
-    yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem"))
+    yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem") or g.get("duzen"))
     bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     uygula(g, alan, on)
@@ -3335,7 +3672,7 @@ KAYIT_ISTENDI=0
 if { [ "$MOD" != "kur" ]; } || adim kayit; then KAYIT_ISTENDI=1; fi
 CIKTI_GUNLUK=""
 TEE_PID=""
-case "$MOD" in kur|sifirla|fabrika|yer-imleri|esitle|gecersiz) CIKTI_GUNLUK="$(mktemp /tmp/tahta-ayar-cikti.XXXXXX)" ;; esac
+case "$MOD" in kur|sifirla|fabrika|yer-imleri|esitle|duzen-al|gecersiz) CIKTI_GUNLUK="$(mktemp /tmp/tahta-ayar-cikti.XXXXXX)" ;; esac
 if [ "$KAYIT_ISTENDI" -eq 1 ]; then
   { echo; echo "===== $(date '+%d.%m.%Y %H:%M:%S') | sürüm $SURUM | $MOD | adımlar: $ADIMLAR | tahta: $(hostname) ====="; } >> "$KAYIT_DOSYA" 2>/dev/null
 fi
@@ -3369,7 +3706,7 @@ if e.get("O_UYARI"):
     uyarilar.insert(0, e["O_UYARI"])
 kod = int(e["O_KOD"])
 sonuc = "hata" if kod != 0 or hatalar else ("uyari" if uyarilar else "tamam")
-islem = {"kur": "uygula", "sifirla": "sifirla-betik", "fabrika": "sifirla-fabrika"}.get(e["O_MOD"], e["O_MOD"])
+islem = {"kur": "uygula", "sifirla": "sifirla-betik", "fabrika": "sifirla-fabrika", "duzen-al": "masaustu"}.get(e["O_MOD"], e["O_MOD"])
 ek = {}
 if e.get("O_SISTEM") == "1":
     islem = "sistem-guncelle"
@@ -3588,222 +3925,7 @@ liste_blogu() {
 # ---------- Masaüstü düzeni (2.12.0) ----------
 duzen_arac_yaz() {
   mkdir -p "$(dirname "$KOK$DUZEN_ARAC")" "$(dirname "$KOK$DUZEN_KANCA")"
-  cat > "$KOK$DUZEN_ARAC.yeni" <<'PY'
-#!/usr/bin/python3
-# Tahta Ayar: masaüstü düzeni (2.12.0). Oturumun sahibi olarak çalışır, root gerekmez.
-#   tahta-duzen oku [--cubuk]     -> şimdiki düzeni JSON olarak yazar
-#   tahta-duzen uygula <dosya>    -> düzeni geri yükler (oturum açılırken, masaüstü başlamadan önce)
-# Öğretmenin dosyalarını silmez ve değiştirmez. Yalnız simge yerleri, eksik kısayollar ve seçildiyse görev çubuğu.
-import base64, json, os, re, subprocess, sys, time
-import gi
-from gi.repository import Gio, GLib
-
-EV = os.path.expanduser("~")
-NEMO = os.path.join(EV, ".config/nemo/desktop-metadata")
-YER, YER_ZAMAN = "nemo-icon-position", "nemo-icon-position-timestamp"
-SABIT = ("home", "trash", "computer", "network")
-NEMO_AYAR = ("show-desktop-icons", "computer-icon-visible", "home-icon-visible", "trash-icon-visible", "network-icon-visible",
-             "volumes-visible", "use-desktop-grid", "desktop-layout", "horizontal-grid-adjust", "vertical-grid-adjust")
-CUBUK_AYAR = ("panels-enabled", "panels-height", "panels-autohide", "panel-zone-icon-sizes", "panel-zone-symbolic-icon-sizes",
-              "panel-zone-text-sizes", "enabled-applets", "next-applet-id", "favorite-apps")
-APPLET_KOK = (".config/cinnamon/spices", ".cinnamon/configs")
-EN_BUYUK = 256 * 1024
-
-
-def masaustu():
-    try:
-        y = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=5).stdout.strip()
-    except Exception:
-        y = ""
-    if y and os.path.isdir(y) and os.path.realpath(y) != os.path.realpath(EV):
-        return y
-    return next((os.path.join(EV, a) for a in ("Masaüstü", "Desktop") if os.path.isdir(os.path.join(EV, a))), None)
-
-
-def ayar(sema):
-    k = Gio.SettingsSchemaSource.get_default()
-    s = k.lookup(sema, True) if k else None
-    return (Gio.Settings.new(sema), set(s.list_keys())) if s else (None, set())
-
-
-def ayar_oku(sema, anahtarlar):
-    s, var = ayar(sema)
-    return {a: s.get_value(a).print_(True) for a in anahtarlar if a in var}
-
-
-def ayar_yaz(sema, degerler, anahtarlar):
-    s, var = ayar(sema)
-    for a, d in degerler.items():
-        if a not in var or a not in anahtarlar:
-            continue
-        eski = s.get_value(a)
-        try:
-            yeni = GLib.Variant.parse(eski.get_type(), d, None, None)
-        except GLib.Error:
-            continue
-        if not eski.equal(yeni):
-            s.set_value(a, yeni)
-    if s:
-        Gio.Settings.sync()
-
-
-def ust(yol):
-    """Dosyanın masaüstü bilgileri: {ad: değer} (metadata:: öneki olmadan)."""
-    try:
-        b = Gio.File.new_for_path(yol).query_info("metadata::*", Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None)
-    except GLib.Error:
-        return {}
-    return {a.split("::", 1)[1]: b.get_attribute_string(a) for a in b.list_attributes("metadata")
-            if b.get_attribute_type(a) == Gio.FileAttributeType.STRING}
-
-
-def ust_yaz(yol, ad, deger):
-    Gio.File.new_for_path(yol).set_attribute_string("metadata::" + ad, deger, Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, None)
-
-
-def ust_sil(yol, *adlar):
-    # PyGObject boş değerle öznitelik silemiyor, gio komutu siler
-    for a in adlar:
-        subprocess.run(["gio", "set", "-n", "-t", "unset", yol, "metadata::" + a], capture_output=True, timeout=5)
-
-
-def nemo_ac():
-    k = GLib.KeyFile()
-    try:
-        k.load_from_file(NEMO, GLib.KeyFileFlags.KEEP_COMMENTS)
-    except GLib.Error:
-        pass
-    return k
-
-
-def kf(k, grup, ad):
-    try:
-        return k.get_string(grup, ad)
-    except GLib.Error:
-        return None
-
-
-def yer_coz(s):
-    m = re.fullmatch(r"(-?\d+),(-?\d+)", s or "")
-    return (int(m[1]), int(m[2])) if m else None
-
-
-def oku(cubuk):
-    dizin = masaustu()
-    if not dizin:
-        sys.exit("masaüstü klasörü bulunamadı")
-    simgeler = {}
-    for ad in sorted(os.listdir(dizin)):
-        if ad.startswith("."):
-            continue
-        yol = os.path.join(dizin, ad)
-        u = ust(yol)
-        s = {}
-        if yer_coz(u.get(YER)):
-            s = {"yer": u[YER], "monitor": u.get("monitor", "0"), "olcek": u.get("icon-scale", "1")}
-        if ad.endswith(".desktop"):
-            if os.path.islink(yol):
-                s["baglanti"] = os.readlink(yol)
-            elif os.path.isfile(yol) and os.path.getsize(yol) <= EN_BUYUK:
-                with open(yol, "rb") as f:
-                    s["icerik"] = base64.b64encode(f.read()).decode()
-                s["calisir"] = bool(os.stat(yol).st_mode & 0o100)
-            if u.get("trusted"):
-                s["guvenilir"] = u["trusted"]
-        if s:
-            simgeler[ad] = s
-    k = nemo_ac()
-    sabit = {g: {"yer": kf(k, g, YER), "monitor": kf(k, g, "monitor") or "0", "olcek": kf(k, g, "icon-scale") or "1"}
-             for g in SABIT if yer_coz(kf(k, g, YER))}
-    d = {"v": 1, "zaman": int(time.time()), "simgeler": simgeler, "sabit": sabit, "nemo": ayar_oku("org.nemo.desktop", NEMO_AYAR),
-         "hizali": kf(k, "desktop-monitor-0", "nemo-icon-view-keep-aligned") or "true"}
-    if cubuk:
-        a = ayar_oku("org.cinnamon", CUBUK_AYAR)
-        dosyalar = {}
-        for kok in APPLET_KOK:
-            for uid in sorted(set(re.findall(r":([^:'/]+@[^:'/]+)(?=[:'])", a.get("enabled-applets", "")))):
-                y = os.path.join(EV, kok, uid)
-                for ad in sorted(os.listdir(y)) if os.path.isdir(y) else []:
-                    t = os.path.join(y, ad)
-                    if ad.endswith(".json") and os.path.isfile(t) and os.path.getsize(t) <= EN_BUYUK:
-                        with open(t, encoding="utf-8") as f:
-                            dosyalar[os.path.join(kok, uid, ad)] = f.read()
-        if a:
-            d["cubuk"] = {"ayar": a, "dosyalar": dosyalar}
-    print(json.dumps(d, ensure_ascii=False))
-
-
-def uygula(kaynak):
-    with open(kaynak, encoding="utf-8") as f:
-        d = json.load(f)
-    dizin = masaustu()
-    if not dizin:
-        return
-    simdi = str(int(time.time()))
-    dolu = [yer_coz(s.get("yer")) for s in list(d["simgeler"].values()) + list(d["sabit"].values())]
-    dolu = [y for y in dolu if y]
-    # Izgara aralığı 100 px civarında: bundan yakını aynı kare sayılır
-    cakisir = lambda y: bool(y) and any(abs(y[0] - a) < 50 and abs(y[1] - b) < 50 for a, b in dolu)
-    for ad, s in d["simgeler"].items():
-        if "/" in ad or ad in (".", ".."):
-            continue
-        yol = os.path.join(dizin, ad)
-        try:
-            if not os.path.lexists(yol):
-                if "baglanti" in s:
-                    os.symlink(s["baglanti"], yol)
-                elif "icerik" in s:
-                    fd = os.open(yol, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755 if s.get("calisir") else 0o644)
-                    with os.fdopen(fd, "wb") as f:
-                        f.write(base64.b64decode(s["icerik"]))
-                else:
-                    continue
-                if s.get("guvenilir"):
-                    ust_yaz(yol, "trusted", s["guvenilir"])
-            if s.get("yer"):
-                for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
-                    ust_yaz(yol, a, v)
-        except (OSError, GLib.Error) as e:
-            print("atlandı: %s (%s)" % (ad, e), file=sys.stderr)
-    # Sonradan gelen dosya kayıtlı bir simgenin yerindeyse yeri boşaltılır, Nemo onu boş bir kareye koyar
-    for ad in os.listdir(dizin):
-        if ad in d["simgeler"] or ad.startswith("."):
-            continue
-        yol = os.path.join(dizin, ad)
-        if cakisir(yer_coz(ust(yol).get(YER))):
-            ust_sil(yol, YER, YER_ZAMAN)
-    k = nemo_ac()
-    k.set_string("desktop-monitor-0", "nemo-icon-view-keep-aligned", d["hizali"])
-    # Otomatik düzenleme açık kalırsa kayıtlı yerler yok sayılır
-    k.set_string("desktop-monitor-0", "nemo-icon-view-auto-layout", "false")
-    k.set_string("desktop-monitor-0", "nemo-icon-view-layout-timestamp", simdi)
-    for g, s in d["sabit"].items():
-        for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
-            k.set_string(g, a, v)
-    for g in k.get_groups()[0]:
-        if g.endswith(".volume") and cakisir(yer_coz(kf(k, g, YER))):
-            k.remove_key(g, YER)
-    os.makedirs(os.path.dirname(NEMO), exist_ok=True)
-    GLib.file_set_contents(NEMO, k.to_data()[0].encode())
-    ayar_yaz("org.nemo.desktop", d.get("nemo", {}), NEMO_AYAR)
-    c = d.get("cubuk")
-    if c:
-        for ad, icerik in c["dosyalar"].items():
-            if ".." in ad.split("/") or not ad.startswith(APPLET_KOK):
-                continue
-            yol = os.path.join(EV, ad)
-            os.makedirs(os.path.dirname(yol), exist_ok=True)
-            GLib.file_set_contents(yol, icerik.encode())
-        ayar_yaz("org.cinnamon", c["ayar"], CUBUK_AYAR)
-
-
-if sys.argv[1:2] == ["oku"]:
-    oku("--cubuk" in sys.argv)
-elif sys.argv[1:2] == ["uygula"] and len(sys.argv) == 3:
-    uygula(sys.argv[2])
-else:
-    sys.exit("kullanım: tahta-duzen oku [--cubuk] | uygula <dosya>")
-PY
+  duzen_kod > "$KOK$DUZEN_ARAC.yeni"
   chmod 755 "$KOK$DUZEN_ARAC.yeni" && mv -f "$KOK$DUZEN_ARAC.yeni" "$KOK$DUZEN_ARAC"
   # Kancayı /etc/X11/Xsession "set -e" ile okur: hata ya da takılma oturumu engellememeli (|| true, en çok 10 sn).
   cat > "$KOK$DUZEN_KANCA" <<EOF
@@ -3826,7 +3948,7 @@ duzen_kaldir() {
   echo "[OK] Masaüstü düzeni sabitlemesi kaldırıldı. Simgeler şimdiki yerinde kalır."
 }
 
-if [ "$MOD" = "duzen" ]; then
+if [ "$MOD" = "duzen" ] || [ "$MOD" = "duzen-al" ]; then
   echo "== Tahta Ayar $SURUM · masaüstü düzeni =="
   if [ "$DUZEN_ISLEM" = "sil" ]; then duzen_kaldir; exit 0; fi
   D_UID="$(id -u "$KULLANICI" 2>/dev/null)" || { echo "[HATA] $KULLANICI kullanıcısı yok."; exit 1; }
@@ -3842,11 +3964,17 @@ if [ "$MOD" = "duzen" ]; then
   fi
   D_EK=""; [ "$DUZEN_ISLEM" = "kaydet-cubuk" ] && D_EK="--cubuk"
   mkdir -p "$KOK$DURUM_DIZIN"
-  if ! (cd / && timeout 30 runuser -u "$KULLANICI" -- "${D_ORTAM[@]}" "$KOK$DUZEN_ARAC" oku $D_EK) > "$KOK$DUZEN_DOSYA.yeni" 2> "$KOK$DUZEN_DOSYA.hata"; then
-    tail -3 "$KOK$DUZEN_DOSYA.hata"
+  # Panelden gelen düzen (2.13.0) yalnız ad ve yer taşır; kısayolun kendisi bu tahtadan alınır, dışarıdan dosya gelmez.
+  D_GIRDI=/dev/null; D_IS=(oku $D_EK)
+  if [ "$MOD" = "duzen-al" ]; then
+    D_GIRDI="$DUZEN_GELEN"; D_IS=(kur "$KOK$DUZEN_DOSYA")
+    [ -f "$D_GIRDI" ] || { [ -f "$KOK$DUZEN_DOSYA" ] || duzen_kaldir >/dev/null; echo "[HATA] Gelen düzen dosyası okunamadı."; exit 1; }
+  fi
+  if ! (cd / && timeout 30 runuser -u "$KULLANICI" -- "${D_ORTAM[@]}" "$KOK$DUZEN_ARAC" "${D_IS[@]}") < "$D_GIRDI" > "$KOK$DUZEN_DOSYA.yeni" 2> "$KOK$DUZEN_DOSYA.hata"; then
+    D_NEDEN="$(grep -vE 'dbus-daemon|^$|connection to the bus' "$KOK$DUZEN_DOSYA.hata" | tail -1 | cut -c1-200)"
     rm -f "$KOK$DUZEN_DOSYA.yeni" "$KOK$DUZEN_DOSYA.hata"
     [ -f "$KOK$DUZEN_DOSYA" ] || duzen_kaldir >/dev/null
-    echo "[HATA] Masaüstü düzeni okunamadı."; exit 1
+    echo "[HATA] Masaüstü düzeni alınamadı${D_NEDEN:+: $D_NEDEN}"; exit 1
   fi
   rm -f "$KOK$DUZEN_DOSYA.hata"
   D_SAYI="$(python3 -c 'import json,sys
@@ -3857,6 +3985,8 @@ print(sum(1 for s in list(d["simgeler"].values())+list(d["sabit"].values()) if s
     [ -f "$KOK$DUZEN_DOSYA" ] || duzen_kaldir >/dev/null
     echo "[HATA] Kayıtlı simge yeri bulunamadı. $KULLANICI masaüstünde bir simgeyi taşıyıp yeniden dene."; exit 1
   fi
+  python3 -c 'import json,sys
+for u in json.load(open(sys.argv[1],encoding="utf-8")).get("uyari") or []: print("[UYARI] " + u)' "$KOK$DUZEN_DOSYA.yeni"
   chmod 644 "$KOK$DUZEN_DOSYA.yeni" && mv -f "$KOK$DUZEN_DOSYA.yeni" "$KOK$DUZEN_DOSYA"
   echo "[OK] Masaüstü düzeni kaydedildi: $D_SAYI simge$([ -n "$D_EK" ] && echo " ve görev çubuğu"). Her oturum açılışında geri yüklenir."
   exit 0

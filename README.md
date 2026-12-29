@@ -77,7 +77,7 @@ VirtualBox ETAP 23.5: her adımdan sonra `sudo bash testler/vm-denetim.sh usb|ki
 
 ## Masaüstü düzeni (2.12.0)
 
-Tahta Ayar > Masaüstü > "Bu düzeni kaydet": `ogretmen` masaüstündeki simge yerleri ve kısayollar (seçilirse görev çubuğu) `/var/lib/tahta-kurulum/masaustu-duzeni.json` dosyasına yazılır. `/etc/X11/Xsession.d/80tahta-duzen` her oturum açılışında, masaüstü başlamadan önce düzeni geri yükler. Öğretmen dosyaları silinmez. Komutla: `--duzen=kaydet`, `--duzen=kaydet-cubuk`, `--duzen=sil`. Test (yalnız atılabilir makinede, gerçek Nemo ile): `sudo EVET=1 bash testler/masaustu-duzeni.sh`.
+Tahta Ayar > Masaüstü > "Bu düzeni kaydet": `ogretmen` masaüstündeki simge yerleri ve kısayollar (seçilirse görev çubuğu) `/var/lib/tahta-kurulum/masaustu-duzeni.json` dosyasına yazılır. `/etc/X11/Xsession.d/80tahta-duzen` her oturum açılışında, masaüstü başlamadan önce düzeni geri yükler. Öğretmen dosyaları silinmez. 2.13.0: panel kayıtlı düzeni alıp öteki tahtalara gönderir (`--duzen-al=@dosya`); yalnız simge adları ve yerleri gider, tahtada kurulu olmayan kısayol atlanır. Komutla: `--duzen=kaydet`, `--duzen=kaydet-cubuk`, `--duzen=sil`. Test (yalnız atılabilir makinede, gerçek Nemo ile): `sudo EVET=1 bash testler/masaustu-duzeni.sh`.
 
 ## Yayınlama (yayıncının bilgisayarında)
 

@@ -422,5 +422,10 @@ bash "$KURULU" --cek >/dev/null
 dogrula "katıldıktan sonra gönderilen güncelleme yapılır" '[ "$(oz "$D" ozet)" = "sistem güncellemesi" ] && [ "$(oz "$D" paketSayisi)" = 1 ]'
 
 echo
+echo "== Masaüstü düzeni paketi (2.13.0) =="
+rm -f "$D"; paket '{"okul":"nimetullah","surum":900,"adimlar":[],"duzen":{"v":1,"ekran":null,"simgeler":[{"ad":"eba.desktop","yer":"91,17"}],"sabit":{},"gorunur":{"home":true}}}'
+bash "$KURULU" --cek >/dev/null
+dogrula "paket betiğin --duzen-al yoluna gitti" 'oz "$D" ozet | grep -q "masaüstü düzeni" && [ "$(alan "$KOK/var/lib/tahta-kurulum/son-uygulama.json" islem)" = masaustu ]'
+
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
 [ "$KALDI" -eq 0 ]
