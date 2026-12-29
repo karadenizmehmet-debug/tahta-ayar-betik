@@ -406,20 +406,30 @@ printf '{"okul":"nimetullah","anahtar":"%s","tahta":"tahta-6a-abc123"}' "$ACIK" 
 rm -f "$KOK/fs/tahta-paket.json" "$KOK/fs/ad-paket.json" "$KOK/fs/eski-kural" "$KOK/run/tahta-ayar/zil" "$D" "$US"
 mkdir -p "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
 dogrula "kilit kuruluyken işaret yok" '[ ! -f "$YENI" ]'
-echo x > "$BEK"; rm -rf "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
-dogrula "kilit kaldırılınca işaret konur, eski bekleyen güncelleme silinir" '[ -f "$YENI" ] && [ ! -f "$BEK" ]'
+echo x > "$BEK"; rm -rf "$KOK/opt/tahta-kilit"; TAHTA_DUZENSIZ=1 bash "$KURULU" --esitle >/dev/null
+dogrula "düzensiz kurulum işarete yazılır (2.17.0)" '[ "$(cat "$YENI")" = duzensiz ]'
+mkdir -p "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null; rm -rf "$KOK/opt/tahta-kilit"; bash "$KURULU" --esitle >/dev/null
+dogrula "kilit kaldırılınca işaret konur, eski bekleyen güncelleme silinir" '[ -f "$YENI" ] && [ ! -s "$YENI" ] && [ ! -f "$BEK" ]'
 ESKI_Z=$(( ($(date +%s) - 86400) * 1000 )); YENI_Z=$(( ($(date +%s) + 60) * 1000 ))
 paket "{\"okul\":\"nimetullah\",\"surum\":50,\"adimlar\":[],\"sistem\":true,\"zaman\":$ESKI_Z}"
 bash "$KURULU" --cek > "$KOK/cek-cikti"
-dogrula "yalnız eski sistem güncellemesi: tahta listede, güncelleme yapılmadı" '[ "$(oz "$D" ozet)" = "tahta panele katıldı" ] && grep -q "Sistem güncellemesi atlandı" "$KOK/cek-cikti" && [ "$(cat "$US")" = 50 ] && [ ! -f "$YENI" ]'
+dogrula "yalnız eski sistem güncellemesi: tahta listede, güncelleme yapılmadı" '[ "$(oz "$D" ozet)" = "tahta panele katıldı" ] && grep -q "Paketin ayarları atlandı" "$KOK/cek-cikti" && [ "$(cat "$US")" = 50 ] && [ ! -f "$YENI" ]'
 bash "$KURULU" --cek > "$KOK/cek-cikti"
 dogrula "sonraki açılışta yeniden uygulanmaz" 'grep -q "zaten uygulandı" "$KOK/cek-cikti"'
 : > "$YENI"; paket "{\"okul\":\"nimetullah\",\"surum\":51,\"adimlar\":[\"chrome\"],\"sistem\":true,\"zaman\":$ESKI_Z}"
 bash "$KURULU" --cek >/dev/null
-dogrula "eski paketin ayarları uygulanır, güncellemesi atlanır" '[ "$(oz "$D" ozet)" = "ayarlar" ] && [ "$(oz "$D" paketSayisi)" = -1 ]'
+dogrula "eski paketin ayarları ve güncellemesi atlanır (2.17.0)" '[ "$(oz "$D" ozet)" = "tahta panele katıldı" ] && [ "$(oz "$D" paketSayisi)" = -1 ]'
 : > "$YENI"; paket "{\"okul\":\"nimetullah\",\"surum\":52,\"adimlar\":[],\"sistem\":true,\"zaman\":$YENI_Z}"
 bash "$KURULU" --cek >/dev/null
 dogrula "katıldıktan sonra gönderilen güncelleme yapılır" '[ "$(oz "$D" ozet)" = "sistem güncellemesi" ] && [ "$(oz "$D" paketSayisi)" = 1 ]'
+IM='[{"ad":"Eski Site","url":"https://www.eskisite.com"}]'
+: > "$YENI"; rm -f "$D"; paket "{\"okul\":\"nimetullah\",\"surum\":53,\"adimlar\":[],\"yerImleri\":$IM,\"sistem\":false,\"zaman\":$ESKI_Z}"
+bash "$KURULU" --cek > "$KOK/cek-cikti"
+dogrula "kurulmadan önce gönderilen yer imleri uygulanmaz, tahta listede (2.17.0)" 'grep -q "Paketin ayarları atlandı" "$KOK/cek-cikti" && [ "$(oz "$D" ozet)" = "tahta panele katıldı" ]'
+YENI_Z=$(( ($(date +%s) + 60) * 1000 ))
+: > "$YENI"; paket "{\"okul\":\"nimetullah\",\"surum\":55,\"adimlar\":[],\"yerImleri\":$IM,\"sistem\":false,\"zaman\":$YENI_Z}"
+bash "$KURULU" --cek >/dev/null
+dogrula "kurulduktan sonra gönderilen yer imleri uygulanır" '[ "$(oz "$D" ozet)" = "yer imleri" ]'
 
 echo
 echo "== Yeni katılan tahta okulun düzenini alır (2.14.0) =="
@@ -434,6 +444,8 @@ duzen_paketi "$BASKA"; echo '{}' > "$SONUY"; : > "$YENI"; bash "$KURULU" --cek >
 dogrula "başka anahtarla imzalı düzen kurulmaz" '[ -z "$(alan "$SONUY" islem)" ]'
 duzen_paketi "$GIZLI"; echo '{}' > "$SONUY"; bash "$KURULU" --cek >/dev/null
 dogrula "yeni katılmamış tahta düzeni okumaz" '[ -z "$(alan "$SONUY" islem)" ]'
+echo '{}' > "$SONUY"; echo duzensiz > "$YENI"; bash "$KURULU" --cek >/dev/null
+dogrula "kurulumda düzen seçilmediyse katılan tahta düzeni almaz (2.17.0)" '[ -z "$(alan "$SONUY" islem)" ] && [ ! -e "$YENI" ]'
 rm -f "$D"; : > "$YENI"; bash "$KURULU" --cek >/dev/null
 dogrula "yeni katılan tahta düzeni kurar, işaret kalkar" '[ "$(alan "$SONUY" islem)" = masaustu ] && oz "$D" ozet | grep -q "masaüstü düzeni" && [ ! -e "$YENI" ]'
 echo '{}' > "$SONUY"; : > "$YENI"; echo '{}' > "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"; bash "$KURULU" --cek >/dev/null

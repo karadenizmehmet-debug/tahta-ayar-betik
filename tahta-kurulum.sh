@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.16.0"
+SURUM="2.17.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -105,9 +105,8 @@ KLASOR_ADI="Öğretmen Dosyaları"
 ANASAYFA_VARSAYILAN='https://www.google.com'
 # Yer imi çubuğuna eklenecek siteler (Ad|Adres)
 YER_IMLERI='EBA|https://www.eba.gov.tr
-e-Okul|https://e-okul.meb.gov.tr
-MEBBİS|https://mebbis.meb.gov.tr
-ÖBA|https://www.oba.gov.tr'
+YouTube|https://www.youtube.com
+MEBİ|https://mebi.eba.gov.tr'
 
 # Masaüstü "Öğretmen Dosyaları" içindeki branş klasörleri
 BRANSLAR='Türkçe
@@ -181,9 +180,8 @@ def tahta_adi_duzelt(metin):
 # "Varsayılana dön" için ilk listeler
 FABRIKA_ANASAYFA = "https://www.google.com"
 FABRIKA_IMLER = """EBA|https://www.eba.gov.tr
-e-Okul|https://e-okul.meb.gov.tr
-MEBBİS|https://mebbis.meb.gov.tr
-ÖBA|https://www.oba.gov.tr"""
+YouTube|https://www.youtube.com
+MEBİ|https://mebi.eba.gov.tr"""
 FABRIKA_BRANS = """Türkçe
 Matematik
 Fen Bilimleri
@@ -2429,7 +2427,9 @@ WantedBy=multi-user.target"
     local ilk=0
     if [ ! -f "$KOK$CEK_SERVIS" ]; then
       ilk=1
-      mkdir -p "$KOK$DURUM_DIZIN"; : > "$KOK$UZAK_YENI"; rm -f "$KOK$SISTEM_BEKLEYEN"
+      mkdir -p "$KOK$DURUM_DIZIN"; rm -f "$KOK$SISTEM_BEKLEYEN"
+      # 2.17.0: kurulumda "Masaüstü düzeni" seçilmediyse tahta katılırken okulun düzenini almaz
+      if [ "${TAHTA_DUZENSIZ:-0}" = 1 ]; then echo duzensiz > "$KOK$UZAK_YENI"; else : > "$KOK$UZAK_YENI"; fi
     fi
     if [ "$(cat "$KOK$CEK_SERVIS" 2>/dev/null)" != "$yeni_cek" ]; then printf '%s\n' "$yeni_cek" > "$KOK$CEK_SERVIS"; degisti=1; fi
     if [ "$(cat "$KOK$DINLE_SERVIS" 2>/dev/null)" != "$yeni_dinle" ]; then printf '%s\n' "$yeni_dinle" > "$KOK$DINLE_SERVIS"; degisti=1; fi
@@ -3002,7 +3002,13 @@ if tahta_hata:
 BEKLEYEN = e["C_SISTEM_BEKLEYEN"]
 # 2.14.0: panele yeni katılan tahta okulun masaüstü düzenini bir kez okur (betikPaket/<okul>--masaustu). Kayıtlı düzeni olan tahta okumaz.
 duzen_belge, duzen_hata = None, None
-if os.path.exists(e["C_YENI"]) and not os.path.exists(e["C_DUZEN"]):
+def duzensiz():
+    try:
+        with open(e["C_YENI"], encoding="utf-8") as f:
+            return f.read(20).strip() == "duzensiz"
+    except OSError:
+        return False
+if os.path.exists(e["C_YENI"]) and not duzensiz() and not os.path.exists(e["C_DUZEN"]):
     duzen_belge, duzen_hata = belge_oku(okul + "--masaustu", 2)
 ad_belge, _ = belge_oku(okul + "--" + tahta + "--ad", 1)
 if okul_belge is None and tahta_belge is None and ad_belge is None and duzen_belge is None and (ZIL or not os.path.exists(BEKLEYEN)):
@@ -3442,10 +3448,11 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     else:
         tahta_surum = g["surum"]
     gunluk("== %s %d uygulanıyor (okul %s, tahta %s) ==" % (ad, g["surum"], okul, tahta))
-    if katildi is not None and g.get("sistem") is True and isinstance(g.get("zaman"), int) and g["zaman"] < katildi:
-        g = {**g, "sistem": False}
-        gunluk("[BİLGİ] Sistem güncellemesi atlandı: paket tahta katılmadan önce gönderilmiş.")
-        if not (g.get("betik") or g.get("adimlar") or isinstance(g.get("yerImleri"), list) or isinstance(g.get("duzen"), dict) or g.get("otoGiris")):
+    # 2.17.0: tahta katılmadan önce gönderilmiş paketin ayarları uygulanmaz (kurulumda ne seçildiyse o kalır); yalnız yeni betik alınır.
+    if katildi is not None and isinstance(g.get("zaman"), int) and g["zaman"] < katildi:
+        g = {**g, "adimlar": [], "yerImleri": None, "sistem": False, "duzen": None, "otoGiris": None}
+        gunluk("[BİLGİ] Paketin ayarları atlandı: tahta katılmadan önce gönderilmiş.")
+        if not g.get("betik"):
             continue
     yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem") or g.get("duzen") or g.get("otoGiris"))
     bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
