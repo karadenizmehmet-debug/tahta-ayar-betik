@@ -422,6 +422,23 @@ bash "$KURULU" --cek >/dev/null
 dogrula "katıldıktan sonra gönderilen güncelleme yapılır" '[ "$(oz "$D" ozet)" = "sistem güncellemesi" ] && [ "$(oz "$D" paketSayisi)" = 1 ]'
 
 echo
+echo "== Yeni katılan tahta okulun düzenini alır (2.14.0) =="
+sed -i 's/"ad-paket.json" if kimlik.endswith("--ad") else/"ad-paket.json" if kimlik.endswith("--ad") else "duzen-paket.json" if kimlik.endswith("--masaustu") else/' "$KOK/fs/sunucu.py"
+kill $SUNUCU; wait $SUNUCU 2>/dev/null; python3 "$KOK/fs/sunucu.py" "$KOK/fs" "$PORT" & SUNUCU=$!; sleep 0.5
+duzen_paketi() { (cd "$PANO" && K="$1" node --input-type=module -e "
+import { betikDuzenPaketi } from './src/tahta/betikOkul.js'
+const p = betikDuzenPaketi({ okul: 'nimetullah', duzen: { v: 1, ekran: null, simgeler: [{ ad: 'eba.desktop', yer: '91,17' }], sabit: {}, gorunur: { home: true } } }, process.env.K)
+process.stdout.write(JSON.stringify({ fields: { zarf: { stringValue: p.zarf } } }))") > "$KOK/fs/duzen-paket.json"; }
+YENI="$KOK/var/lib/tahta-kurulum/uzak-yeni"; SONUY="$KOK/var/lib/tahta-kurulum/son-uygulama.json"
+duzen_paketi "$BASKA"; echo '{}' > "$SONUY"; : > "$YENI"; bash "$KURULU" --cek >/dev/null
+dogrula "başka anahtarla imzalı düzen kurulmaz" '[ -z "$(alan "$SONUY" islem)" ]'
+duzen_paketi "$GIZLI"; echo '{}' > "$SONUY"; bash "$KURULU" --cek >/dev/null
+dogrula "yeni katılmamış tahta düzeni okumaz" '[ -z "$(alan "$SONUY" islem)" ]'
+rm -f "$D"; : > "$YENI"; bash "$KURULU" --cek >/dev/null
+dogrula "yeni katılan tahta düzeni kurar, işaret kalkar" '[ "$(alan "$SONUY" islem)" = masaustu ] && oz "$D" ozet | grep -q "masaüstü düzeni" && [ ! -e "$YENI" ]'
+echo '{}' > "$SONUY"; : > "$YENI"; echo '{}' > "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"; bash "$KURULU" --cek >/dev/null
+dogrula "kendi düzeni olan tahtanınki değişmez" '[ -z "$(alan "$SONUY" islem)" ]'; rm -f "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"
+
 echo "== Masaüstü düzeni paketi (2.13.0) =="
 rm -f "$D"; paket '{"okul":"nimetullah","surum":900,"adimlar":[],"duzen":{"v":1,"ekran":null,"simgeler":[{"ad":"eba.desktop","yer":"91,17"}],"sabit":{},"gorunur":{"home":true}}}'
 bash "$KURULU" --cek >/dev/null

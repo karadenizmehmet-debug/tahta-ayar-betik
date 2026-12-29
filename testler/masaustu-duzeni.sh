@@ -53,6 +53,11 @@ dogrula "c yok, öğretmen dosyası duruyor" '[ ! -e "$D/c.desktop" ] && [ "$(ca
 cp $J /tmp/once.json
 for b in '{"v":1,"simgeler":[{"ad":"../x.desktop","yer":"1,1"}],"sabit":{},"gorunur":{}}' '{"v":1,"simgeler":[{"ad":"gizli.txt","yer":"1,1"}],"sabit":{},"gorunur":{}}' 'bozuk'; do echo "$b" > /tmp/b.json
   C="$(bash "$BETIK" --duzen-al=@/tmp/b.json)"; dogrula "bozuk düzen reddedilir, eskisi kalır (${b:0:40})" '[ "$(al "$C" sonuc)" = hata ] && cmp -s $J /tmp/once.json'; done
+echo "== 3b) Yeni kurulan tahta: ogretmen hiç oturum açmamış (2.14.0) =="
+bash "$BETIK" --duzen=sil >/dev/null; rm -rf $EV/.config/nemo $EV/.local/share/gvfs-metadata "$D"
+C="$(bash "$BETIK" --duzen-al=@/tmp/giden.json)"; dogrula "masaüstü klasörü yokken de kaydedilir" '[ "$(al "$C" sonuc)" = uyari ] && [ -s $J ]'
+ogr mkdir -p "$D/Gelen"; ogr bash -c 'printf "[Desktop Entry]\nType=Application\nName=c\nExec=true\n" > "$1"; chmod +x "$1"' _ "$D/c.desktop"   # ETAP ilk oturumda koyar
+oturum >/dev/null; nemo; dogrula "sonradan gelen c ve kurulu b yerinde" '[ "$(yer c.desktop)" = 621,17 ] && [ "$(yer b.desktop)" = 1001,417 ]'
 rm -f /usr/share/applications/b.desktop
 echo "== 4) Bozuk dosya, başka kullanıcı, kaldırma =="
 cp $J /tmp/duzen-yedek; echo bozuk > $J; dogrula "bozuk düzen oturumu durdurmaz" '[ "$(oturum)" = ACILDI ]'; cp /tmp/duzen-yedek $J

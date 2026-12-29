@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.13.0"
+SURUM="2.14.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2524,9 +2524,8 @@ def kur(eski):
             and isinstance(g.get("sabit"), dict) and all(k in SABIT and yer(v) for k, v in g["sabit"].items())
             and isinstance(g.get("gorunur"), dict) and all(k in SABIT and isinstance(v, bool) for k, v in g["gorunur"].items())):
         sys.exit("gelen düzen bozuk")
-    dizin = masaustu()
-    if not dizin:
-        sys.exit("masaüstü klasörü bulunamadı")
+    # Yeni kurulan tahtada ogretmen henüz oturum açmamış olabilir: klasör ve ETAP kısayolları ilk oturumda oluşur
+    dizin = masaustu() or os.path.join(EV, "Desktop")
     uyari, atlanan, simgeler = [], [], {}
     m, e = re.fullmatch(r"(\d{3,5})x(\d{3,5})", g.get("ekran") or ""), ekran()
     if m and e and (int(m[1]), int(m[2])) != e:
@@ -2545,13 +2544,12 @@ def kur(eski):
                     s["guvenilir"] = t
             else:
                 kaynak = next((os.path.join(u, ad) for u in UYGULAMALAR if os.path.isfile(os.path.join(u, ad))), None)
-                if not kaynak:
+                # Kurulu değilse yalnız yeri saklanır: kısayol sonradan gelirse o kareye oturur
+                if kaynak:
+                    with open(kaynak, "rb") as f:
+                        s.update(icerik=base64.b64encode(f.read(EN_BUYUK)).decode(), calisir=True)
+                else:
                     atlanan.append(ad[:-8])
-                    continue
-                with open(kaynak, "rb") as f:
-                    s.update(icerik=base64.b64encode(f.read(EN_BUYUK)).decode(), calisir=True)
-        elif not os.path.isdir(yol):
-            continue
         simgeler[ad] = s
     if atlanan:
         uyari.append("Bu tahtada kurulu olmayan %d kısayol atlandı: %s." % (len(atlanan), ", ".join(atlanan)[:150]))
@@ -2791,7 +2789,7 @@ if [ "$MOD" = "cek" ]; then
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_KOK="$KOK" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_DUZEN="$KOK$DUZEN_DOSYA" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -2849,8 +2847,12 @@ tahta_belge, tahta_hata = belge_oku(okul + "--" + tahta, 2 if ZIL else 3)
 if tahta_hata:
     gunluk("[UYARI] Tahta paketi okunamadı (%s). Bir sonraki açılışta yeniden denenir." % tahta_hata)
 BEKLEYEN = e["C_SISTEM_BEKLEYEN"]
+# 2.14.0: panele yeni katılan tahta okulun masaüstü düzenini bir kez okur (betikPaket/<okul>--masaustu). Kayıtlı düzeni olan tahta okumaz.
+duzen_belge, duzen_hata = None, None
+if os.path.exists(e["C_YENI"]) and not os.path.exists(e["C_DUZEN"]):
+    duzen_belge, duzen_hata = belge_oku(okul + "--masaustu", 2)
 ad_belge, _ = belge_oku(okul + "--" + tahta + "--ad", 1)
-if okul_belge is None and tahta_belge is None and ad_belge is None and (ZIL or not os.path.exists(BEKLEYEN)):
+if okul_belge is None and tahta_belge is None and ad_belge is None and duzen_belge is None and (ZIL or not os.path.exists(BEKLEYEN)):
     gunluk("[BİLGİ] Bu okul için panelde paket yok.")
     sys.exit(0)
 
@@ -3081,6 +3083,15 @@ def betik_surumu():
     except Exception:
         return e["C_SURUM"]
 
+def duzen_kur(duzen):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        json.dump(duzen, f, ensure_ascii=False)
+        yol = f.name
+    try:
+        return betik_cagir("--duzen-al=@" + yol)
+    finally:
+        os.remove(yol)
+
 yapilan, uyarilar, hatalar = [], [], []
 paket_sayisi, yeniden = None, False
 
@@ -3159,13 +3170,7 @@ def uygula(g, alan, on):
 
     # 2b) Masaüstü düzeni (2.13.0): simgeler bir sonraki oturum açılışında yerine geçer
     if isinstance(g.get("duzen"), dict):
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-            json.dump(g["duzen"], f, ensure_ascii=False)
-            dzdosya = f.name
-        try:
-            topla("masaüstü düzeni", betik_cagir("--duzen-al=@" + dzdosya))
-        finally:
-            os.remove(dzdosya)
+        topla("masaüstü düzeni", duzen_kur(g["duzen"]))
 
     # 3) Ayar adımları (yalnız panelin beyaz listesi)
     izinli = e["C_PANEL_ADIMLARI"].split()
@@ -3232,7 +3237,7 @@ if katildi is not None:
                 "zaman": int(time.time() * 1000), "sureSn": 0})
     except Exception as x:
         gunluk("[UYARI] Tahta panel listesine yazılamadı: " + str(x)[:120])
-    if not tahta_hata:
+    if not tahta_hata and not duzen_hata:
         os.remove(e["C_YENI"])
 is_yapildi = False
 # Okul paketi önce, tahta paketi sonra: ikisi aynı ayara dokunursa tahtaya özel olan kalır.
@@ -3264,6 +3269,23 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     uygula(g, alan, on)
+
+# Yeni katılan tahta: okulun masaüstü düzeni (2.14.0). Paketlerden biri düzen getirdiyse o kalır.
+# Eksik kısayol uyarı sayılmaz; olmazsa tahtanın katılması bozulmaz, düzen panelden yeniden gönderilir.
+if duzen_belge and not os.path.exists(e["C_DUZEN"]):
+    try:
+        zarf = json.loads(((duzen_belge.get("fields") or {}).get("zarf") or {}).get("stringValue") or "null")
+        g = zarf["govde"]
+        if not imza_dogru(g, zarf.get("imza", ""), anahtar) or g.get("t") != "betik-duzen" or g.get("okul") != okul:
+            raise ValueError("imza ya da okul tutmadı")
+        is_yapildi = True
+        j = duzen_kur(g.get("duzen"))
+        if j and j.get("sonuc") != "hata":
+            yapilan.append("masaüstü düzeni")
+        else:
+            uyarilar.append("masaüstü düzeni kurulamadı: " + "; ".join((j or {}).get("hatalar") or ["betik yanıt vermedi"])[:150])
+    except (ValueError, KeyError, TypeError, AttributeError) as x:
+        gunluk("[UYARI] Okulun masaüstü düzeni alınmadı: %s." % x)
 
 # Zil çalışmasında bırakılan sistem güncellemesi: açılışta yapılır (bu açılışta bir paket zaten yaptıysa dosya silinmiştir).
 if not ZIL and os.path.exists(BEKLEYEN):
