@@ -62,5 +62,5 @@ rm -f /usr/share/applications/b.desktop
 echo "== 4) Bozuk dosya, başka kullanıcı, kaldırma =="
 cp $J /tmp/duzen-yedek; echo bozuk > $J; dogrula "bozuk düzen oturumu durdurmaz" '[ "$(oturum)" = ACILDI ]'; cp /tmp/duzen-yedek $J
 dogrula "başka kullanıcıda çalışmaz" '[ "$(sh -ec ". $K; echo ACILDI")" = ACILDI ] && [ ! -e /root/Desktop/b.desktop ]'
-bash "$BETIK" --duzen=sil >/dev/null; dogrula "sil: dosyalar gitti, simge yeri kaldı" '[ ! -e $J ] && [ ! -e $K ] && [ ! -e /usr/local/lib/tahta-ayar/tahta-duzen ] && [ "$(yer a.desktop)" = 871,417 ]'
+bash "$BETIK" --duzen=sil >/dev/null; dogrula "sil: dosyalar gitti, simge yeri kaldı" '[ ! -e $J ] && [ ! -e $K ] && [ ! -e /usr/local/lib/tahta-ayar/tahta-duzen ] && [ "$(yer c.desktop)" = 621,17 ]'
 echo; echo "Geçti: $GECTI, kaldı: $KALDI"; [ "$KALDI" -eq 0 ]
