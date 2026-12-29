@@ -444,5 +444,24 @@ rm -f "$D"; paket '{"okul":"nimetullah","surum":900,"adimlar":[],"duzen":{"v":1,
 bash "$KURULU" --cek >/dev/null
 dogrula "paket betiğin --duzen-al yoluna gitti" 'oz "$D" ozet | grep -q "masaüstü düzeni" && [ "$(alan "$KOK/var/lib/tahta-kurulum/son-uygulama.json" islem)" = masaustu ]'
 
+echo
+echo "== Otomatik giriş aç / kapat (2.15.0) =="
+L50="$KOK/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf"; OG="$KOK/var/lib/tahta-kurulum/oto-giris"; ANA="$KOK/etc/lightdm/lightdm.conf"
+getent passwd ogretmen >/dev/null || useradd -m ogretmen
+mkdir -p "$KOK/etc/lightdm"; printf '[Seat:*]\nautologin-user=ogretmen\n' > "$ANA"
+paket '{"okul":"nimetullah","surum":910,"adimlar":[],"otoGiris":"ac"}'; bash "$KURULU" --cek >/dev/null
+dogrula "paket açar: dosya ve işaret var" 'grep -q "^autologin-user=ogretmen" "$L50" && [ -f "$OG" ] && oz "$D" ozet | grep -q "otomatik giriş (açık)"'
+paket '{"okul":"nimetullah","surum":911,"adimlar":[],"otoGiris":"kapat"}'; bash "$KURULU" --cek >/dev/null
+dogrula "paket kapatır: dosya, işaret ve ana dosyadaki satır gider, araç kalır" '[ ! -e "$L50" ] && [ ! -e "$OG" ] && ! grep -q "^autologin-user" "$ANA" && [ -x "$KURULU" ] && oz "$D" ozet | grep -q "otomatik giriş (kapalı)" && [ "$(oz "$D" sonuc)" = tamam ]'
+bash "$KURULU" --esitle >/dev/null
+dogrula "eşitleme geri açmaz" '[ ! -e "$L50" ]'
+printf '[Seat:*]\nautologin-user=ogretmen\n' > "$ANA"; bash "$KURULU" --oto-giris=kapat >/dev/null
+dogrula "yalnız ana dosyada açıksa da kapanır" '! grep -q "^autologin-user" "$ANA"'
+bash "$KURULU" --oto-giris=ac >/dev/null; mkdir -p "$KOK/opt/tahta-kilit"
+bash "$KURULU" --oto-giris=kapat >/dev/null; RC=$?; rm -rf "$KOK/opt/tahta-kilit"
+dogrula "kilitli tahtada reddedilir" '[ $RC -ne 0 ] && [ -f "$OG" ]'
+bash "$KURULU" --oto-giris=belki >/dev/null; RC=$?
+dogrula "geçersiz değer reddedilir" '[ $RC -ne 0 ]'
+
 echo "Sonuç: $GECTI geçti, $KALDI kaldı."
 [ "$KALDI" -eq 0 ]

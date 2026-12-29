@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.14.0"
+SURUM="2.15.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -20,6 +20,7 @@ SURUM="2.14.0"
 #   bash tahta-kurulum.sh --duzen=kaydet          -> 2.12.0: ogretmen masaüstünün şimdiki simge düzenini kaydet,
 #                                                    her oturum açılışında geri yükle (kaydet-cubuk: görev çubuğuyla)
 #   bash tahta-kurulum.sh --duzen=sil             -> masaüstü düzenini sabitlemeyi bırak
+#   bash tahta-kurulum.sh --oto-giris=ac|kapat    -> 2.15.0: yalnız otomatik oturum açmayı aç ya da kapat (öteki ayarlar kalır)
 #   bash tahta-kurulum.sh --guncelle              -> yeni sürüm varsa indir, imzasını denetle, kur
 #   bash tahta-kurulum.sh --geri-al               -> kurulu aracı önceki sürüme döndür
 #   bash tahta-kurulum.sh --kanal=deneme|kararli  -> güncelleme kanalını seç
@@ -30,6 +31,7 @@ SURUM="2.14.0"
 #   tahta-ayar --uygula [--adimlar=chrome,firefox,varsayilan,klasor,temizlik,saat]
 #   tahta-ayar --yer-imleri='[{"ad":"EBA","url":"https://www.eba.gov.tr"}]'  (ya da =@dosya)
 #   tahta-ayar --duzen-al=@dosya                  -> 2.13.0: panelden gelen masaüstü düzeni (simge adları ve yerleri)
+#   tahta-ayar --oto-giris-panel=ac|kapat         -> 2.15.0: aynısı, panelin imzalı paketinden (kilitsiz tahta)
 #   tahta-ayar --durum                            -> salt okunur, root gerekmez
 #   tahta-ayar --sifirla=betik | --sifirla=fabrika
 #   tahta-ayar --cek                             -> kilitsiz okul (2.5.0): panelin imzalı okul paketini
@@ -143,6 +145,8 @@ DURUM_DIZIN = "/var/lib/tahta-kurulum"
 # Panelin bu tahtaya verdiği ad (2.8.0, kilitsiz tahtada --cek yazar)
 PANEL_AD_DOSYA = os.path.join(DURUM_DIZIN, "panel-ad.json")
 DUZEN_DOSYA = os.path.join(DURUM_DIZIN, "masaustu-duzeni.json")
+# Betiğin otomatik giriş dosyası (kilitsiz tahta)
+OTO_GIRIS_DOSYA = "/etc/lightdm/lightdm.conf.d/50-tahta-otomatik-giris.conf"
 # Betiğe yazılamazsa (salt okunur yer) listeler buraya yedeklenir
 AYAR_DOSYA = os.path.expanduser("~/.config/tahta-ayar/listeler.json")
 SECIM_DOSYA = os.path.expanduser("~/.config/tahta-ayar/secimler.json")
@@ -657,6 +661,9 @@ class Pencere(Gtk.Window):
     def kurulum_sayfasi(self):
         secimler = json_dosya(SECIM_DOSYA)
         self.adim_kutulari = {}
+        # 2.15.0: otomatik giriş kapatılmışsa kutu boş gelir, sonraki Kur onu geri açmasın
+        if not KILIT_VAR and os.path.exists(KURULU_YOL) and not os.path.exists(OTO_GIRIS_DOSYA):
+            secimler["giris"] = False
         satir = {}
         for anahtar, etiket, aciklama, varsayilan in ADIMLAR:
             cb = Gtk.CheckButton()
@@ -1247,7 +1254,7 @@ class Pencere(Gtk.Window):
 
     # ---------------- Sıfırla ----------------
     def sifirla_sayfasi(self):
-        dis, ic = self.sayfa_yap("Sıfırla", "İki seçenek de onay ister. Öğretmen dosyaları silinmez.")
+        dis, ic = self.sayfa_yap("Sıfırla", "Her işlem önce onay ister. Öğretmen dosyaları silinmez.")
 
         def satir(baslik, aciklama, etiket, tikla, *siniflar):
             s = Gtk.Box(spacing=16)
@@ -1263,8 +1270,31 @@ class Pencere(Gtk.Window):
         s1, self.sifirla_btn = satir("Bu aracın ayarlarını kaldır", self.sifirla_metni(), "Kaldır…", self.sifirla, "tehlike")
         s2, self.fabrika_btn = satir("İlk açılış ayarlarına döndür", "Yukarıdakine ek olarak görev çubuğu, masaüstü ve görünüm ayarları ilk haline döner. "
                                      "Tahta yeniden başlayınca uygulanır.", "Döndür…", self.fabrika, "tehlike")
+        s0, self.oto_btn = satir("Otomatik giriş", "", "", self.oto_giris)
+        self.oto_yazi = s0.get_children()[0].get_children()[1]
+        ic.pack_start(self.bolum("Oturum", [s0]), False, False, 0)
         ic.pack_start(self.bolum("Seçenekler", [s1, s2]), False, False, 0)
+        self.oto_goster()
         return dis
+
+    # Otomatik oturum açma (2.15.0): tek başına açılır / kapanır
+    def oto_goster(self):
+        acik = os.path.exists(OTO_GIRIS_DOSYA)
+        self.oto_btn.set_label("Kapat…" if acik or KILIT_VAR else "Aç…")
+        self.oto_btn.set_sensitive(not KILIT_VAR and not self.calisiyor)
+        self.oto_yazi.set_text("Kilit kurulu: otomatik girişi kilit yönetir, buradan değişmez." if KILIT_VAR else
+                               "Açık. Tahta ogretmen hesabıyla kendiliğinden açılır." if acik else "Kapalı. Tahta giriş ekranıyla açılır.")
+
+    def oto_giris(self, _):
+        acik = os.path.exists(OTO_GIRIS_DOSYA)
+        if self.soru("Otomatik giriş kapatılsın mı?" if acik else "Otomatik giriş açılsın mı?",
+                     "Tahta yeniden başlayınca giriş ekranı gelir. Öteki ayarlar değişmez." if acik else
+                     "Tahta yeniden başlayınca ogretmen hesabıyla kendiliğinden açılır.", "Kapat" if acik else "Aç"):
+            self.yetkili_calistir(["--oto-giris=" + ("kapat" if acik else "ac")], bitince=self.oto_bitti)
+
+    def oto_bitti(self):
+        self.adim_kutulari["giris"].set_active(os.path.exists(OTO_GIRIS_DOSYA))
+        self.oto_goster()
 
     @staticmethod
     def sifirla_metni():
@@ -1331,7 +1361,8 @@ class Pencere(Gtk.Window):
     def islem_baslat(self, argumanlar):
         mod = argumanlar[0].split("=")[0]
         self.i_kur = mod == "--kur"
-        baslik = {"--kur": "Ayarlar uygulanıyor", "--sifirla": "Ayarlar kaldırılıyor", "--fabrika": "İlk ayarlara dönülüyor", "--duzen": "Masaüstü düzeni işleniyor",
+        self.i_oto = mod == "--oto-giris"
+        baslik = {"--kur": "Ayarlar uygulanıyor", "--sifirla": "Ayarlar kaldırılıyor", "--fabrika": "İlk ayarlara dönülüyor", "--duzen": "Masaüstü düzeni işleniyor", "--oto-giris": "Otomatik giriş değiştiriliyor",
                   "--guncelle": "Araç güncelleniyor", "--geri-al": "Önceki sürüme dönülüyor", "--kanal": "Yayın kanalı değişiyor"}.get(mod, "İşlem sürüyor")
         self.i_baslik.set_text(baslik)
         self.i_simdi.set_text("Yönetici yetkisi alınıyor…" if os.getuid() else "Başlıyor…")
@@ -1496,6 +1527,7 @@ class Pencere(Gtk.Window):
         for b in (self.kur_btn, self.sifirla_btn, self.fabrika_btn, self.geri_btn, self.kanal_kutu, self.duzen_btn):
             b.set_sensitive(acik)
         self.duzen_sil_btn.set_sensitive(acik and os.path.exists(DUZEN_DOSYA))
+        self.oto_goster()
         if not acik:
             self.guncelle_btn.set_sensitive(False)
 
@@ -1547,7 +1579,7 @@ class Pencere(Gtk.Window):
                 self.adim_isaretle(n, "hata")
         self.i_baslik.set_text({"tamam": "İşlem tamamlandı", "uyari": "İşlem uyarıyla bitti", "hata": "İşlem tamamlanamadı"}[hal])
         self.i_simdi.set_text("Hata kodu %d. Ayrıntılar aşağıda." % kod if kod else
-                              "Otomatik giriş ve bilgisayar adı yeniden başlatınca geçerli olur." if self.i_kur and not KILIT_VAR else "Tahta kullanıma hazır.")
+                              "Otomatik giriş ve bilgisayar adı yeniden başlatınca geçerli olur." if self.i_kur and not KILIT_VAR else "Yeniden başlatınca geçerli olur." if self.i_oto else "Tahta kullanıma hazır.")
         sinif_sec(self.i_simdi, hal)
         sinif_sec(self.i_cubuk, hal)
         self.i_cubuk.set_fraction(1 if not kod else max(0.05, (self.i_sira + 0.5) / max(1, len(self.i_plan))))
@@ -2144,6 +2176,7 @@ GUNCELLENEN=0
 GUC_ISLEM=""
 DUZEN_ISLEM=""
 DUZEN_GELEN=""
+OTO_GIRIS_ISLEM=""
 PANEL_VARSAYILAN="chrome firefox varsayilan klasor"
 for arg in "$@"; do
   case "$arg" in
@@ -2164,6 +2197,10 @@ for arg in "$@"; do
     --fabrika) MOD="fabrika"; MOD_VERILDI=1 ;;
     --duzen=kaydet|--duzen=kaydet-cubuk|--duzen=sil) MOD="duzen"; MOD_VERILDI=1; DUZEN_ISLEM="${arg#*=}" ;;
     --duzen=*) MOD="gecersiz"; MOD_VERILDI=1 ;;
+    --oto-giris=ac|--oto-giris=kapat) MOD="oto-giris"; MOD_VERILDI=1; OTO_GIRIS_ISLEM="${arg#*=}" ;;
+    --oto-giris-panel=ac|--oto-giris-panel=kapat) MOD="oto-giris"; MOD_VERILDI=1; JSON=1; PANEL=1; OTO_GIRIS_ISLEM="${arg#*=}" ;;
+    --oto-giris=*) MOD="gecersiz"; MOD_VERILDI=1 ;;
+    --oto-giris-panel=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --duzen-al=@*) MOD="duzen-al"; MOD_VERILDI=1; JSON=1; PANEL=1; DUZEN_GELEN="${arg#*=@}" ;;
     --guncelle) MOD="guncelle"; MOD_VERILDI=1 ;;
     --guncelle-oto) MOD="guncelle"; MOD_VERILDI=1; OTO=1 ;;
@@ -3172,6 +3209,10 @@ def uygula(g, alan, on):
     if isinstance(g.get("duzen"), dict):
         topla("masaüstü düzeni", duzen_kur(g["duzen"]))
 
+    # 2c) Otomatik oturum açma (2.15.0): yeniden başlayınca geçerli olur
+    if g.get("otoGiris") in ("ac", "kapat"):
+        topla("otomatik giriş (%s)" % ("açık" if g["otoGiris"] == "ac" else "kapalı"), betik_cagir("--oto-giris-panel=" + g["otoGiris"]))
+
     # 3) Ayar adımları (yalnız panelin beyaz listesi)
     izinli = e["C_PANEL_ADIMLARI"].split()
     adimlar = [a for a in (g.get("adimlar") or []) if a in izinli]
@@ -3263,9 +3304,9 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     if katildi is not None and g.get("sistem") is True and isinstance(g.get("zaman"), int) and g["zaman"] < katildi:
         g = {**g, "sistem": False}
         gunluk("[BİLGİ] Sistem güncellemesi atlandı: paket tahta katılmadan önce gönderilmiş.")
-        if not (g.get("betik") or g.get("adimlar") or isinstance(g.get("yerImleri"), list) or isinstance(g.get("duzen"), dict)):
+        if not (g.get("betik") or g.get("adimlar") or isinstance(g.get("yerImleri"), list) or isinstance(g.get("duzen"), dict) or g.get("otoGiris")):
             continue
-    yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem") or g.get("duzen"))
+    yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem") or g.get("duzen") or g.get("otoGiris"))
     bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen bekleyiniz, birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen bekleyiniz. Sistem güncellemesi uzun sürebilir.")
     is_yapildi = True
     uygula(g, alan, on)
@@ -3694,7 +3735,7 @@ KAYIT_ISTENDI=0
 if { [ "$MOD" != "kur" ]; } || adim kayit; then KAYIT_ISTENDI=1; fi
 CIKTI_GUNLUK=""
 TEE_PID=""
-case "$MOD" in kur|sifirla|fabrika|yer-imleri|esitle|duzen-al|gecersiz) CIKTI_GUNLUK="$(mktemp /tmp/tahta-ayar-cikti.XXXXXX)" ;; esac
+case "$MOD" in kur|sifirla|fabrika|yer-imleri|esitle|duzen-al|oto-giris|gecersiz) CIKTI_GUNLUK="$(mktemp /tmp/tahta-ayar-cikti.XXXXXX)" ;; esac
 if [ "$KAYIT_ISTENDI" -eq 1 ]; then
   { echo; echo "===== $(date '+%d.%m.%Y %H:%M:%S') | sürüm $SURUM | $MOD | adımlar: $ADIMLAR | tahta: $(hostname) ====="; } >> "$KAYIT_DOSYA" 2>/dev/null
 fi
@@ -3782,41 +3823,58 @@ oto_giris_yaz() {
   if ! getent passwd "$KULLANICI" >/dev/null; then
     # Var olmayan kullanıcıya otomatik giriş açılırsa giriş ekranı bozulabilir
     echo "[UYARI] $KULLANICI kullanıcısı yok, otomatik giriş ayarlanmadı."
-  elif [ -d /etc/lightdm ] || command -v lightdm >/dev/null 2>&1; then
-    mkdir -p "$(dirname "$LIGHTDM_CONF")"
-    cat > "$LIGHTDM_CONF" <<EOF
+  elif [ -d "$KOK/etc/lightdm" ] || command -v lightdm >/dev/null 2>&1; then
+    mkdir -p "$(dirname "$KOK$LIGHTDM_CONF")"
+    cat > "$KOK$LIGHTDM_CONF" <<EOF
 [Seat:*]
 autologin-user=${KULLANICI}
 autologin-user-timeout=0
 EOF
     # Ana lightdm.conf, conf.d dosyalarından sonra okunur ve onları ezer.
     # İçinde etkin bir autologin-user satırı varsa yorum satırına çevrilir (yedekli).
-    if [ -f "$LIGHTDM_ANA" ] && grep -qE '^\s*autologin-user(-timeout)?\s*=' "$LIGHTDM_ANA"; then
-      yedekle "$LIGHTDM_ANA"
-      sed -i -E 's/^(\s*autologin-user(-timeout)?\s*=)/#\1/' "$LIGHTDM_ANA"
+    if [ -f "$KOK$LIGHTDM_ANA" ] && grep -qE '^\s*autologin-user(-timeout)?\s*=' "$KOK$LIGHTDM_ANA"; then
+      yedekle "$KOK$LIGHTDM_ANA"
+      sed -i -E 's/^(\s*autologin-user(-timeout)?\s*=)/#\1/' "$KOK$LIGHTDM_ANA"
       echo "[OK] $LIGHTDM_ANA içindeki eski autologin satırları kapatıldı."
     fi
     # Bazı dağıtımlarda otomatik giriş için kullanıcı 'autologin' grubunda olmalı
-    if getent group autologin >/dev/null; then
+    if [ -z "$KOK" ] && getent group autologin >/dev/null; then
       usermod -aG autologin "$KULLANICI" 2>/dev/null
     fi
-    mkdir -p "$DURUM_DIZIN" && : > "$OTO_GIRIS_ISARET"
+    mkdir -p "$KOK$DURUM_DIZIN" && : > "$KOK$OTO_GIRIS_ISARET"
     echo "[OK] LightDM otomatik giriş: $KULLANICI"
-  elif [ -f "$GDM_CONF" ] || command -v gdm3 >/dev/null 2>&1; then
-    yedekle "$GDM_CONF"
-    [ -f "$GDM_CONF" ] || printf '[daemon]\n' > "$GDM_CONF"
-    sed -i '/^#\?\s*AutomaticLoginEnable\s*=/d;/^#\?\s*AutomaticLogin\s*=/d' "$GDM_CONF"
-    grep -q '^\[daemon\]' "$GDM_CONF" || printf '[daemon]\n' >> "$GDM_CONF"
-    sed -i "/^\[daemon\]/a AutomaticLoginEnable=true\nAutomaticLogin=${KULLANICI}" "$GDM_CONF"
-    mkdir -p "$DURUM_DIZIN" && : > "$OTO_GIRIS_ISARET"
+  elif [ -f "$KOK$GDM_CONF" ] || command -v gdm3 >/dev/null 2>&1; then
+    yedekle "$KOK$GDM_CONF"
+    [ -f "$KOK$GDM_CONF" ] || printf '[daemon]\n' > "$KOK$GDM_CONF"
+    sed -i '/^#\?\s*AutomaticLoginEnable\s*=/d;/^#\?\s*AutomaticLogin\s*=/d' "$KOK$GDM_CONF"
+    grep -q '^\[daemon\]' "$KOK$GDM_CONF" || printf '[daemon]\n' >> "$KOK$GDM_CONF"
+    sed -i "/^\[daemon\]/a AutomaticLoginEnable=true\nAutomaticLogin=${KULLANICI}" "$KOK$GDM_CONF"
+    mkdir -p "$KOK$DURUM_DIZIN" && : > "$KOK$OTO_GIRIS_ISARET"
     echo "[OK] GDM otomatik giriş: $KULLANICI"
   else
     echo "[UYARI] GDM3 ya da LightDM bulunamadı, otomatik giriş ayarlanmadı."
   fi
 }
 
+# 2.15.0: yalnız otomatik oturum açmayı kapatır. İşaret de silinir, yoksa --esitle geri açar.
+oto_giris_kapat() {
+  rm -f "$KOK$LIGHTDM_CONF" "$KOK$OTO_GIRIS_ISARET"
+  if [ -f "$KOK$LIGHTDM_ANA" ] && grep -qE '^\s*autologin-user(-timeout)?\s*=' "$KOK$LIGHTDM_ANA"; then
+    yedekle "$KOK$LIGHTDM_ANA"
+    sed -i -E 's/^(\s*autologin-user(-timeout)?\s*=)/#\1/' "$KOK$LIGHTDM_ANA"
+  fi
+  if [ -f "$KOK$GDM_CONF" ] && grep -qE '^\s*AutomaticLogin(Enable)?\s*=' "$KOK$GDM_CONF"; then
+    yedekle "$KOK$GDM_CONF"
+    sed -i -E '/^\s*AutomaticLogin(Enable)?\s*=/d' "$KOK$GDM_CONF"
+  fi
+  local kalan
+  kalan="$(grep -lsE '^\s*autologin-user\s*=\s*[^[:space:]]' "$KOK"/usr/share/lightdm/lightdm.conf.d/*.conf "$KOK"/etc/lightdm/lightdm.conf.d/*.conf | tr '\n' ' ')"
+  [ -n "$kalan" ] && echo "[UYARI] Otomatik girişi başka bir dosya da açıyor, ona dokunulmadı: $kalan"
+  echo "[OK] Otomatik giriş kapatıldı. Tahta yeniden başlayınca giriş ekranı gelir."
+}
+
 if [ "$MOD" = "gecersiz" ]; then
-  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika, --esitle=panel|usb ya da --duzen=kaydet|kaydet-cubuk|sil olmalı."
+  echo "[HATA] Geçersiz seçenek. --sifirla=betik|fabrika, --esitle=panel|usb, --duzen=kaydet|kaydet-cubuk|sil ya da --oto-giris=ac|kapat olmalı."
   exit 1
 fi
 if [ -n "$YER_IMI_HATA" ]; then
@@ -4011,6 +4069,19 @@ print(sum(1 for s in list(d["simgeler"].values())+list(d["sabit"].values()) if s
 for u in json.load(open(sys.argv[1],encoding="utf-8")).get("uyari") or []: print("[UYARI] " + u)' "$KOK$DUZEN_DOSYA.yeni"
   chmod 644 "$KOK$DUZEN_DOSYA.yeni" && mv -f "$KOK$DUZEN_DOSYA.yeni" "$KOK$DUZEN_DOSYA"
   echo "[OK] Masaüstü düzeni kaydedildi: $D_SAYI simge$([ -n "$D_EK" ] && echo " ve görev çubuğu"). Her oturum açılışında geri yüklenir."
+  exit 0
+fi
+
+# Otomatik oturum açmayı aç / kapat (2.15.0)
+if [ "$MOD" = "oto-giris" ]; then
+  echo "== Tahta Ayar $SURUM · otomatik giriş =="
+  if yonetilen_mi; then echo "[HATA] Kilit kurulu: otomatik girişi kilit yönetir, değiştirilmedi."; exit 1; fi
+  if [ "$OTO_GIRIS_ISLEM" = "kapat" ]; then
+    oto_giris_kapat
+  else
+    oto_giris_yaz
+    [ -f "$KOK$OTO_GIRIS_ISARET" ] || { echo "[HATA] Otomatik giriş açılamadı."; exit 1; }
+  fi
   exit 0
 fi
 

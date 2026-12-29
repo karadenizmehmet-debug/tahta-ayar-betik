@@ -114,3 +114,7 @@ ls /tmp/tahta-p-* /tmp/tahta-kurulum.*.sh 2>/dev/null
 `yayinla.sh` parola satırı dolu bir dosyayı yayınlamaz.
 
 © 2026-2027 Mehmet Karadeniz
+
+## Otomatik girişi aç / kapat (2.15.0)
+
+Tahta Ayar > Sıfırla > Otomatik giriş, ya da panelde kilitsiz tahtanın ayrıntısı. Öteki ayarlar ve panel yönetimi değişmez, yeniden başlatınca geçerli olur. Kilitli tahtada kapalıdır (otomatik girişi kilit yönetir). Komutla: `--oto-giris=ac|kapat`; panel paketinde `otoGiris` alanı `--oto-giris-panel=ac|kapat` çağırır.
