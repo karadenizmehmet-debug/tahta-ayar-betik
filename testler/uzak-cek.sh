@@ -410,6 +410,9 @@ istekzil "{$KIM,\"is\":\"karart\"}" "$BASKA" >/dev/null; dinle
 dogrula "yanlış imzalı istek uygulanmaz" '[ "$(grep -c . "$KOK/ekran-giden")" = 2 ]'
 Y="$(istekzil "{$KIM,\"is\":\"durum\"}")"; dinle
 dogrula "durum: sürüm ve ayarlar döner, okul bilgisi dönmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.surum)" = "$(sed -n "s/^SURUM=\"\(.*\)\"$/\1/p" "$KURULU" | head -1)" ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.ayarlar)" ] && [ -z "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.uzak)" ]'
+Y="$(istekzil "{$KIM,\"is\":\"saglik\"}")"; dinle
+dogrula "sağlık: ölçüm panele döner (2.21.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" istek)" = tamam ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.cekirdek)" -ge 1 ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.prog)" ]'
+dogrula "sağlık servisi ve aracı kurulu" '[ -x "$KOK/usr/local/lib/tahta-ayar/tahta-saglik" ] && [ -f "$KOK/etc/systemd/system/tahta-ayar-saglik.service" ]'
 
 echo "== Panelden kilit kurma (2.11.0) =="
 DEPO="$KOK/var/lib/tahta-kilit-depo"; rm -rf "$DEPO"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"
