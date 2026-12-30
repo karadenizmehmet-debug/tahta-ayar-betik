@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.21.0"
+SURUM="2.22.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2461,6 +2461,18 @@ def isi():
 def oom():
     m = re.search(r"^oom_kill (\d+)", oku(PROC + "/vmstat"), re.M)
     return int(m.group(1)) if m else 0
+def python_adi(p):
+    # "python3 /usr/.../x.py" -> x. Yalnız sistem klasörlerindeki programların adı okunur.
+    a = oku(PROC + "/" + p + "/cmdline").split("\0")[1:]
+    y = next((x for x in a if not x.startswith("-")), "") if "-c" not in a[:3] else ""
+    if "-m" in a[:3] and y:
+        return y[:30]
+    if not y.startswith(("/usr/", "/opt/", "/etc/", "/var/lib/")):
+        return "Python programı"
+    l = [re.sub(r"\.py$", "", x) for x in y.split("/") if x]
+    while len(l) > 2 and l[-1].lower() in ("main", "__main__", "app", "run", "start", "src", "bin", "lib"):
+        l.pop()
+    return {"tahta-saglik": "Sağlık günlüğü"}.get(l[-1], l[-1])
 def surecler():
     # { ad: [işlemci tıkı, MB, adet] }. MB: başka süreçlerle ortak olmayan bellek (toplanınca şişmesin).
     r = {}
@@ -2476,7 +2488,9 @@ def surecler():
         a, b = s[j + 2:].split(), oku(PROC + "/" + p + "/statm").split()
         if len(a) < 13 or len(b) < 3 or b[1] == "0":   # çekirdek iş parçacığı
             continue
-        x = r.setdefault(AD.get(s[i + 1:j], s[i + 1:j]), [0, 0, 0])
+        ad = s[i + 1:j]
+        ad = python_adi(p) if re.fullmatch(r"python[\d.]*", ad) else ad
+        x = r.setdefault(AD.get(ad, ad), [0, 0, 0])
         x[0] += int(a[11]) + int(a[12]); x[1] += max(0, int(b[1]) - int(b[2])) * SAYFA / 1048576; x[2] += 1
     return r
 def en_cok(once, simdi, sure, n=5):
@@ -2533,7 +2547,7 @@ def izle():
     onceki = [k for k in son if k.get("k") == "basladi"]
     if onceki and son[-1].get("k") != "kapanis" and onceki[-1].get("b") != acilis_no:
         yaz({"z": int(time.time()), "k": "olay", "tur": "ani", "bas": son[-1]["z"], "son": son[-1]["z"]})
-    yaz({"z": int(time.time()), "k": "basladi", "b": acilis_no})
+    yaz({"z": int(time.time()), "k": "basladi", "b": acilis_no, "u": int(acilis_sn())})
     def dur(*_):
         for t in list(acik):
             bitir(t)
@@ -2606,6 +2620,20 @@ def olaylar(l, simdi):
         o["prog"] = [{a: p.get(a) for a in ("ad", "mb", "cpu")} for p in k.get("prog", [])[:3] if isinstance(p, dict)]
         d[(k.get("tur"), k["bas"])] = o
     return sorted(d.values(), key=lambda o: -o["bas"])
+def acilislar(l, simdi):
+    # Her açılış: ac, kap (son kayıt), duzgun. Servis güncellemede yeniden başlasa da aynı açılıştır (boot_id).
+    d = []
+    for k in l:
+        if k.get("k") == "basladi":
+            if not d or d[-1]["b"] != k.get("b"):
+                d.append({"b": k.get("b"), "ac": k["z"] - (k.get("u") or 0), "kap": k["z"], "duzgun": False})
+        elif k.get("tur") == "ani":   # önceki açılışa aittir, yeni açılışta yazılır
+            continue
+        if d:
+            d[-1]["kap"] = k["z"]; d[-1]["duzgun"] = k.get("k") == "kapanis"
+    simdiki = oku(PROC + "/sys/kernel/random/boot_id").strip()
+    return [{"ac": x["ac"], "kap": None, "duzgun": True} if x["b"] == simdiki else {a: x[a] for a in ("ac", "kap", "duzgun")}
+            for x in reversed(d) if x["kap"] > simdi - GUN * 86400][:40]
 def olc():
     sure = float(os.environ.get("TAHTA_TEST_OLCUM", "5"))
     i0, s0, t0 = islemci(), surecler(), time.monotonic()
@@ -2635,7 +2663,7 @@ def olc():
         "disk": {"bosMb": v.f_bavail * v.f_frsize // 1048576, "toplamMb": v.f_blocks * v.f_frsize // 1048576, "hata": hata}, "ag": ag,
         "prog": en_cok(s0, s1, gecen), "oturum": len(oturum), "guncelleme": PARDUS in s1 and s1[PARDUS][0] > s0.get(PARDUS, [0])[0],
         "yenidenBaslat": os.path.exists(KOK + "/var/run/reboot-required"), "izleniyor": bool(l) and simdi - l[-1]["z"] < 900, "ilk": l[0]["z"] if l else None,
-        "olaySayi": len(ol), "olaylar": ol[:40],
+        "acilislar": acilislar(l, simdi), "olaySayi": len(ol), "olaylar": ol[:40],
         "gunler": [{"gun": g, "cpu": round(x["c"] / x["n"]), "bellek": x["bm"], "isi": x["s"] or None} for g, x in sorted(gunler.items())][-GUN:]}, ensure_ascii=False))
 
 {"izle": izle, "olc": olc}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("izle ya da olc"))()

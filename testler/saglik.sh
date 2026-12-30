@@ -46,7 +46,16 @@ t = Tahta(); t.ac(); t.sur(0.5); t.kapat(signal.SIGKILL); t.ac(); t.kapat(); dog
 t = Tahta(); t.ac(); t.mem(97); t.sur(0.5); t.kapat(signal.SIGKILL); t.mem(40); t.boot("a2"); t.ac(); t.kapat(); r = t.rapor()
 dogrula("fişten çekilme ve o andaki bellek dolması kalır", t.turler() == ["ani", "bellek"] and [o for o in r["olaylar"] if o["tur"] == "bellek"][0].get("acik") == 1)
 t = Tahta(); t.ac(); t.kapat(); t.boot("a2"); t.ac(); t.kapat(); dogrula("düzgün kapanış olay değildir", t.turler() == [])
+t = Tahta(uptime=300); t.ac(); t.kapat(); t.ac(); t.kapat(); t.boot("a2"); t.ac(); t.sur(0.5); t.kapat(signal.SIGKILL); t.boot("a3"); t.ac(); a = t.rapor()["acilislar"]; t.kapat()
+dogrula("açılış ve kapanışlar: servis yenilenmesi ayrı açılış değil, sonuncu açık", len(a) == 3 and a[0]["kap"] is None and a[1]["duzgun"] is False and a[2]["duzgun"] is True and abs(a[2]["kap"] - a[2]["ac"] - 300) < 5)
+print("== Python adları ==")
+t = Tahta()
+for i, c in enumerate(["/usr/local/lib/tahta-ayar/tahta-saglik\0izle", "/usr/share/pardus/pardus-ornek/src/Main.py", "-c\0gizli", "/home/ogretmen/odev-ali.py"]):
+    t.surec(50 + i, "python3", 100); t.yaz("%d/cmdline" % (50 + i), "python3\0" + c + "\0")
+adlar = {p["ad"]: p["adet"] for p in t.rapor()["prog"]}
+dogrula("python3 gerçek adıyla; kişisel dosya adı ve komut yazılmaz", adlar.get("Sağlık günlüğü") == 1 and adlar.get("pardus-ornek") == 1 and adlar.get("Python programı") == 2 and "odev" not in str(adlar))
 print("== Kayıt ==")
+t = Tahta(); t.ac(); t.kapat()
 g = t.kok + "/var/log/tahta-saglik"
 for i in range(1, 13): open(g + "/2020-01-%02d.jsonl" % i, "w").write('{"z":1577900000,"k":"ozet"}\nyarım{"\n')
 t.ac(); t.kapat(); dogrula("7 günden eskisi silinir, bozuk satır raporu bozmaz", len(os.listdir(g)) <= 8 and t.rapor()["izleniyor"])
