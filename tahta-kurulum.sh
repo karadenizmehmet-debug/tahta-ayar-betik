@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.23.0"
+SURUM="2.24.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -45,6 +45,7 @@ SURUM="2.23.0"
 #                                                   Zil yalnız tetikler, güvenlik imzalı Firestore paketindedir.
 #                                                   2.9.0: uzaktan başlatma (Wake-on-LAN) ayarı ve imzalı "wol" zili de burada.
 #                                                   2.10.0: imzalı "guc" zili tahtayı kapatır ya da yeniden başlatır.
+#   tahta-ayar --sogutma-testi                   -> 2.24.0: işlemciyi 14 sn yükler, sıcaklığın nasıl yükselip düştüğünü tek satır JSON yazar
 #   tahta-ayar --saglik-rapor                    -> 2.21.0: tahtayı ölçer, son 7 günün takılmalarıyla tek satır JSON yazar
 #   tahta-ayar --guc=kapat|yeniden-baslat        -> 2.10.0: ekranda geri sayar, süre dolunca kapatır / yeniden başlatır
 #   tahta-ayar --guc=kilit-kur                   -> 2.11.0: geri sayar, tahtada bekleyen paketten (depo) Kilit-Pano'yu kurar
@@ -2229,6 +2230,7 @@ for arg in "$@"; do
     --cek) MOD="cek"; MOD_VERILDI=1 ;;
     --dinle) MOD="dinle"; MOD_VERILDI=1 ;;
     --saglik-rapor) MOD="saglik-rapor"; MOD_VERILDI=1 ;;
+    --sogutma-testi) MOD="sogutma-testi"; MOD_VERILDI=1 ;;
     --servis-esitle) MOD="servis-esitle"; MOD_VERILDI=1 ;;
     --guc=kapat|--guc=yeniden-baslat|--guc=kilit-kur) MOD="guc"; MOD_VERILDI=1; GUC_ISLEM="${arg#*=}" ;;
     --guc=*) MOD="gecersiz"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
@@ -2409,7 +2411,7 @@ saglik_kod() {
 #   tahta-saglik izle  -> 15 sn'de bir /proc'a bakar; 5 dakikada bir özet satır, sorun olunca olay yazar (tahta-ayar-saglik.service)
 #   tahta-saglik olc   -> şimdi ölçer, son 7 günün olaylarıyla tek satır JSON yazar (panelin "Sağlık" düğmesi)
 # Yalnız program adı kaydedilir; pencere başlığı, site ya da dosya adı okunmaz. İnternete bir şey göndermez.
-import fcntl, http.client, json, mmap, os, re, signal, socket, ssl, subprocess, sys, threading, time
+import fcntl, hashlib, http.client, json, mmap, os, re, signal, socket, ssl, subprocess, sys, threading, time
 KOK = os.environ.get("TAHTA_TEST_KOK", "")
 PROC = os.environ.get("TAHTA_TEST_PROC", "/proc")
 DIZIN = KOK + "/var/log/tahta-saglik"
@@ -2588,6 +2590,11 @@ def izle():
                 if t in acik and ust[t] <= -3:
                     bitir(t)
         birikim.append((cpu, b["yuzde"], disk, s)); tur += 1
+        if tur % 5760 == 40:   # açılıştan 10 dakika sonra ve günde bir: disk sayaçları
+            try:
+                d = disk_kimlik(); disk_gecmisi(d["smart"] if d else None)
+            except Exception:
+                pass
         if len(birikim) >= ozet_tur:
             n = len(birikim)
             yaz({"z": z, "k": "ozet", "a": acilis_no, "c": round(sum(x[0] for x in birikim) / n), "cm": max(x[0] for x in birikim), "bm": max(x[1] for x in birikim),
@@ -2683,6 +2690,29 @@ def disk_kimlik():
         except OSError:
             pass
     return r
+def disk_gecmisi(s=None):
+    # Günde bir kayıt (en çok 400): onarılan ve okunamayan bölüm sayısı artıyor mu? s: bugünün SMART değeri
+    y = DIZIN + "/disk.json"
+    try:
+        l = [x for x in json.loads(oku(y) or "[]") if isinstance(x, list) and len(x) == 2 and isinstance(x[0], str) and isinstance(x[1], int)]
+    except ValueError:
+        l = []
+    if s:
+        n, g = s["yenidenAyrilan"] + s["bekleyen"] + s["okunamayan"], time.strftime("%Y-%m-%d")
+        if not l or l[-1] != [g, n]:
+            l = ([x for x in l if x[0] != g] + [[g, n]])
+            l = l[:1] + l[1:][-399:]   # ilk ölçüm hep kalır
+            try:
+                os.makedirs(DIZIN, exist_ok=True)
+                with open(y + ".yeni", "w") as f:
+                    json.dump(l, f)
+                os.replace(y + ".yeni", y)
+            except OSError:
+                pass
+    if not l:
+        return None
+    once = [x for x in l if x[1] != l[-1][1]]
+    return {"ilkGun": l[0][0], "ilk": l[0][1], "simdi": l[-1][1], "onceki": once[-1][1] if once else None, "degisti": next((x[0] for x in l if x[0] > once[-1][0]), None) if once else None}
 def disk_hizi():
     # En çok 48 MB sıralı ve 40 küçük okuma, en çok 2 saniye; önbelleği doldurmaz (O_DIRECT)
     ad = kok_disk() if not KOK else None
@@ -2823,6 +2853,61 @@ def cekirdek_kaydi():
         ad = AD.get(ad.strip(), ad.strip()); cok[ad] = cok.get(ad, 0) + 1
     return {"coken": [{"ad": a, "adet": n} for a, n in sorted(cok.items(), key=lambda x: -x[1])[:5]], "ekranKarti": len(re.findall(r"GPU HANG|\*ERROR\*.*(?:hang|timed out)", c)),
             "kopma": re.findall(r"usb (\d+-[\d.]+): USB disconnect", c)}
+def orta(l):
+    l = sorted(l)
+    return l[len(l) // 2] if l else None
+def isi_yuk(l):
+    # Son 7 günün 5 dakikalık özetlerinden: boştayken ve yükteyken olağan sıcaklık (tahtaları karşılaştırmak için)
+    o = [(k.get("c") or 0, k["s"]) for k in l if k.get("k") == "ozet" and isinstance(k.get("s"), int)]
+    bos, yuk_ = [s for c, s in o if c < 15], [s for c, s in o if c >= 40]
+    return {"bos": orta(bos) if len(bos) >= 3 else None, "yuk": orta(yuk_) if len(yuk_) >= 3 else None}
+def islemci_modeli():
+    m = re.search(r"^model name\s*:\s*(.+)", oku(PROC + "/cpuinfo"), re.M)
+    return re.sub(r"\s+", " ", re.sub(r"\(R\)|\(TM\)|CPU|@.*", "", m.group(1))).strip()[:40] if m else None
+def sogut():
+    # Soğutma testi: 2 sn boş, 14 sn tam yük, 5 sn soğuma. 90 derecede kendini durdurur. Yük düşük önceliklidir.
+    sure, soguma, adim = (float(x) for x in os.environ.get("TAHTA_TEST_SOGUT", "14,5,0.5").split(","))
+    def bit(**k):
+        print(json.dumps(k), flush=True); os._exit(0)
+    i0, b = islemci(), []
+    for _ in range(4):
+        time.sleep(adim); b.append(isi())
+    if None in b:
+        bit(durum="algilayici-yok")
+    bas = round(sum(b) / len(b))
+    if bas >= 75:
+        bit(durum="sicak", bas=bas)
+    if yuk(i0, islemci())[0] >= 50:
+        bit(durum="mesgul", bas=bas)
+    k0, cocuk, t0 = kisilma(), [], time.monotonic()
+    for _ in range(os.cpu_count() or 1):
+        p = os.fork()
+        if p == 0:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            while time.monotonic() - t0 < sure + 1:   # ana süreç ölse de kendisi biter
+                hashlib.pbkdf2_hmac("sha512", b"tahta", b"sogutma", 5000)
+            os._exit(0)
+        cocuk.append(p)
+    egri, durdu = [], False
+    try:
+        while time.monotonic() - t0 < sure:
+            time.sleep(adim); s = isi() or bas; egri.append((time.monotonic() - t0, s))
+            if s >= ESIK["isi"]:
+                durdu = True
+                break
+    finally:
+        for p in cocuk:
+            try:
+                os.kill(p, 9); os.waitpid(p, 0)
+            except OSError:
+                pass
+    gecen, t1, son = time.monotonic() - t0, time.monotonic(), []
+    while time.monotonic() - t1 < soguma:
+        time.sleep(adim); son.append((time.monotonic() - t1, isi() or bas))
+    en, bir = max(s for _, s in egri), sure * 3 / 14
+    k1 = kisilma()
+    bit(durum="tamam", bas=bas, en=en, ilk3=max(s for t, s in egri if t <= bir + adim) - bas, dus3=en - min(s for t, s in son if t <= soguma * 3 / 5 + adim), son=son[-1][1], sn=round(gecen, 1), durdu=durdu,
+        kisilma=max(0, k1 - k0) if k0 is not None and k1 is not None else None, egri=[s for _, s in egri][::2][:20], model=islemci_modeli())
 def ek_olcumler(cpu, disk_bekleme, sure=11):
     r = {"diskHiz": disk_hizi() if cpu < 70 and disk_bekleme < 25 else None, "kisilma": kisilma()}
     isler = {"diskSaglik": disk_kimlik, "acilisSure": acilis_suresi, "agKalite": ag_kalitesi, "dokunma": dokunmatik, "grafik": grafik, "saatFarki": saat_farki, "pardus": pardus, "cekirdek": cekirdek_kaydi}
@@ -2838,6 +2923,11 @@ def ek_olcumler(cpu, disk_bekleme, sure=11):
     for t in l:
         t.join(max(0, son - time.monotonic()))
     r = {k: r.get(k) for k in ["diskHiz", "kisilma", *isler]}
+    try:
+        r["diskGecmis"] = disk_gecmisi((r["diskSaglik"] or {}).get("smart"))
+    except Exception:
+        r["diskGecmis"] = None
+    r["isiYuk"], r["model"] = isi_yuk(kayitlar()), islemci_modeli()
     g, c, d = r.pop("grafik"), r.pop("cekirdek"), r["dokunma"]
     r["grafik"], r["sekme"] = g if g else (None, None)
     r["coken"], r["ekranKarti"] = (c["coken"], c["ekranKarti"]) if c else (None, None)
@@ -2878,9 +2968,17 @@ def olc():
         "gunler": [{"gun": g, "cpu": round(x["c"] / x["n"]), "bellek": x["bm"], "isi": x["s"] or None} for g, x in sorted(gunler.items())][-GUN:], **ek}, ensure_ascii=False), flush=True)
     os._exit(0)   # süresi dolan ölçüm beklenmez
 
-{"izle": izle, "olc": olc}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("izle ya da olc"))()
+{"izle": izle, "olc": olc, "sogut": sogut}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("izle ya da olc"))()
 PY
 }
+if [ "$MOD" = "sogutma-testi" ]; then
+  [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --sogutma-testi root ister."; exit 1; }
+  if [ -z "$KOK" ] && [ -x "$SAGLIK_ARAC" ] && command -v systemd-run >/dev/null 2>&1; then
+    exec systemd-run --quiet --pipe --wait --collect --unit=tahta-ayar-sogutma -p Nice=10 -p MemoryMax=200M -p RuntimeMaxSec=26 /usr/bin/python3 "$SAGLIK_ARAC" sogut 2>/dev/null </dev/null
+  fi
+  python3 <(saglik_kod) sogut
+  exit $?
+fi
 if [ "$MOD" = "saglik-rapor" ]; then
   [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --saglik-rapor root ister."; exit 1; }
   # Ayrı ve düşük öncelikli serviste çalışır: çağıran servisin bellek sınırına takılmaz, dersi yavaşlatmaz.
@@ -4364,7 +4462,7 @@ try:
         if not isinstance(mesaj, str) or not mesaj.strip() or len(mesaj) > 1000:
             red("bozuk istek")
     istek = g.get("is") if g["t"] == "betik-istek" else None
-    if g["t"] == "betik-istek" and istek not in ("karart", "uyandir", "durum", "saglik"):
+    if g["t"] == "betik-istek" and istek not in ("karart", "uyandir", "durum", "saglik", "sogutma"):
         red("bozuk istek")
     macler, yanit, zaman = [] if guc or mesaj or istek else g.get("macler"), g.get("yanit"), g.get("zaman")
     if not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
@@ -4460,9 +4558,9 @@ if istek:
             d = None
         yanitla({"istek": "tamam" if d else "hata", "durum": d})
         sys.exit(0)
-    if istek == "saglik":
+    if istek in ("saglik", "sogutma"):
         try:
-            r = subprocess.run(["bash", KOK + e["W_KURULU"], "--saglik-rapor"], capture_output=True, text=True, timeout=60)
+            r = subprocess.run(["bash", KOK + e["W_KURULU"], "--saglik-rapor" if istek == "saglik" else "--sogutma-testi"], capture_output=True, text=True, timeout=60)
             d = json.loads(r.stdout.strip().splitlines()[-1])
         except (OSError, subprocess.SubprocessError, ValueError, IndexError):
             d = None

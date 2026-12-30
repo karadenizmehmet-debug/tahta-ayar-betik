@@ -90,6 +90,28 @@ b = bytearray(512)
 for i, (k, d, h) in enumerate(((5, 100, 8), (9, 90, 21000), (197, 100, 2), (231, 88, 0))): b[2 + 12 * i], b[5 + 12 * i] = k, d; b[7 + 12 * i:13 + 12 * i] = h.to_bytes(6, "little")
 b[511] = -sum(b) & 255; x = ns["smart_coz"](bytes(b))
 dogrula("SMART tablosu çözülür, bozuk tablo atılır", x == {"yenidenAyrilan": 8, "bekleyen": 2, "okunamayan": 0, "kablo": 0, "saat": 21000, "omur": 88} and ns["smart_coz"](bytes(b[:511]) + b"\x01") is None)
+print("== Soğutma testi, disk geçmişi, sıcaklık karşılaştırması (2.24.0) ==")
+import threading
+def isi_yaz(t, v): 
+    y = t.kok + "/sys/class/hwmon/hwmon0"; os.makedirs(y, exist_ok=True); open(y + "/name", "w").write("coretemp\n"); open(y + "/temp1_input.y", "w").write(str(v * 1000)); os.replace(y + "/temp1_input.y", y + "/temp1_input")
+def sogut(t, f):
+    # f(geçen sn) -> sıcaklık; sahte tahta: 0,8 sn boş (4 x 0,2), 2,8 sn yük, 1 sn soğuma
+    dur, b = threading.Event(), time.time()
+    def dongu():
+        while not dur.is_set(): isi_yaz(t, f(time.time() - b)); t.yuk(5, 0); time.sleep(0.03)
+    isi_yaz(t, f(0)); h = threading.Thread(target=dongu); h.start()
+    r = subprocess.run([sys.executable, ARAC, "sogut"], env=t.cevre(TAHTA_TEST_SOGUT="2.8,1,0.2"), capture_output=True, text=True).stdout; dur.set(); h.join(); return json.loads(r)
+t = Tahta(); r = sogut(t, lambda s: 40 if s < 1 or s > 3.9 else 72)
+dogrula("macun belirtisi: hemen fırlar, hemen düşer", r["durum"] == "tamam" and r["bas"] == 40 and r["en"] == 72 and r["ilk3"] == 32 and r["dus3"] == 32 and not r["durdu"])
+r = sogut(t, lambda s: round(40 + min(45, max(0, s - 1) * 16))); dogrula("yavaş ısınma ayrılır", r["ilk3"] < 25 and r["en"] >= 75 and r["dus3"] < 10)
+b = time.time(); r = sogut(t, lambda s: 40 if s < 1 else 93); dogrula("90 derecede kendini durdurur", r["durdu"] and r["sn"] < 1.5)
+dogrula("sıcak tahtada ve algılayıcısız tahtada başlamaz", sogut(t, lambda s: 78)["durum"] == "sicak" and json.loads(subprocess.run([sys.executable, ARAC, "sogut"], env=Tahta().cevre(TAHTA_TEST_SOGUT="1,1,0.1"), capture_output=True, text=True).stdout)["durum"] == "algilayici-yok")
+dogrula("test bitince yük süreci kalmaz", subprocess.run(["pgrep", "-f", ARAC + " sogut"], capture_output=True).returncode == 1)
+ns["DIZIN"] = D + "/gec"; os.makedirs(D + "/gec"); S = lambda n: {"yenidenAyrilan": n, "bekleyen": 0, "okunamayan": 0}
+json.dump([["2020-01-01", 11], ["2020-02-01", 11]], open(D + "/gec/disk.json", "w")); x = ns["disk_gecmisi"](S(11)); z = ns["disk_gecmisi"](S(14))
+dogrula("disk sayacının artışı görülür", x["ilk"] == x["simdi"] == 11 and x["onceki"] is None and z == {"ilkGun": "2020-01-01", "ilk": 11, "simdi": 14, "onceki": 11, "degisti": time.strftime("%Y-%m-%d")} and ns["disk_gecmisi"]()["simdi"] == 14)
+l = [{"k": "ozet", "c": 5, "s": 40 + i} for i in range(5)] + [{"k": "ozet", "c": 60, "s": 70}] * 3 + [{"k": "ozet", "c": 5}]
+dogrula("boştaki ve yükteki olağan sıcaklık", ns["isi_yuk"](l) == {"bos": 42, "yuk": 70} and ns["isi_yuk"]([]) == {"bos": None, "yuk": None})
 print("== Parola politikası ==")
 f = re.search(r"(parola_politikasi_ekle\(\) \{\n.*?\nPY\n\})", metin, re.S).group(1)
 K = D + "/pol"; os.makedirs(K + "/c"); os.makedirs(K + "/f"); os.makedirs(K + "/g")
