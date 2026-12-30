@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.24.0"
+SURUM="2.24.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -4696,7 +4696,9 @@ PY
         "wol "*) uzak_wol "${cevap#wol }" ;;
         "guc "*) uzak_wol "${cevap#guc }" ;;
         "mesaj "*) uzak_wol "${cevap#mesaj }" ;;
-        "istek "*) uzak_wol "${cevap#istek }" ;;
+        "istek "*)
+          # Uzun ölçümler arkada yürür: o sırada gelen zil ve yoklama kaçmasın (2.24.1)
+          case "$KOK$cevap" in "istek "*'"is":"saglik"'*|"istek "*'"is":"sogutma"'*) uzak_wol "${cevap#istek }" & ;; *) uzak_wol "${cevap#istek }" ;; esac ;;
       esac
       sleep 1
     elif [ $k -eq 28 ]; then
