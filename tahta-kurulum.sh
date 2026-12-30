@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.22.0"
+SURUM="2.23.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2393,6 +2393,7 @@ KILIT_DEPO="/var/lib/tahta-kilit-depo"
 # 2.9.1: tahta uzaktan yönetime yeni katıldı (yeni kurulum ya da kilidin kaldırılması). İlk --cek bunu görünce tahtayı hemen
 # panel listesine yazar ve katılmadan önce gönderilmiş paketlerin sistem güncellemesini atlar.
 UZAK_YENI="$DURUM_DIZIN/uzak-yeni"
+UZAK_YARIM="$DURUM_DIZIN/uzak-yarim.json"   # 2.23.0: başlayıp bitmemiş paket
 FIRESTORE_ADRES="${TAHTA_TEST_FIRESTORE:-https://firestore.googleapis.com/v1/projects/digitalpano-84947/databases/(default)/documents}"
 FIRESTORE_ANAHTAR='AIzaSyB9mFJzlFR-Bm87jn9WbzHlVu-_kzdN1c4'
 # ---------- Tahta sağlığı (2.21.0) ----------
@@ -2408,7 +2409,7 @@ saglik_kod() {
 #   tahta-saglik izle  -> 15 sn'de bir /proc'a bakar; 5 dakikada bir özet satır, sorun olunca olay yazar (tahta-ayar-saglik.service)
 #   tahta-saglik olc   -> şimdi ölçer, son 7 günün olaylarıyla tek satır JSON yazar (panelin "Sağlık" düğmesi)
 # Yalnız program adı kaydedilir; pencere başlığı, site ya da dosya adı okunmaz. İnternete bir şey göndermez.
-import json, os, re, signal, socket, subprocess, sys, time
+import fcntl, http.client, json, mmap, os, re, signal, socket, ssl, subprocess, sys, threading, time
 KOK = os.environ.get("TAHTA_TEST_KOK", "")
 PROC = os.environ.get("TAHTA_TEST_PROC", "/proc")
 DIZIN = KOK + "/var/log/tahta-saglik"
@@ -2599,6 +2600,8 @@ def izle():
             dur()
 
 def komut(l, sure=6):
+    if KOK:   # sınamada komut yerine hazır çıktı
+        return oku(KOK + "/komut/" + os.path.basename(l[0]))
     try:
         return subprocess.run(l, capture_output=True, text=True, timeout=sure).stdout
     except (OSError, subprocess.SubprocessError):
@@ -2634,6 +2637,213 @@ def acilislar(l, simdi):
     simdiki = oku(PROC + "/sys/kernel/random/boot_id").strip()
     return [{"ac": x["ac"], "kap": None, "duzgun": True} if x["b"] == simdiki else {a: x[a] for a in ("ac", "kap", "duzgun")}
             for x in reversed(d) if x["kap"] > simdi - GUN * 86400][:40]
+# ---- Yalnız istenince bakılanlar (2.23.0). Okunamayan ölçüm yazılmaz; hiçbiri diske ya da ayara dokunmaz. ----
+def sayi_oku(y):
+    try:
+        return int(oku(y).strip())
+    except ValueError:
+        return None
+def kok_disk():
+    # Pardus'un kurulu olduğu diskin adı (sda, nvme0n1)
+    d = os.stat("/").st_dev
+    y = os.path.realpath("/sys/dev/block/%d:%d" % (os.major(d), os.minor(d)))
+    if os.path.exists(y + "/partition"):
+        y = os.path.dirname(y)
+    ad = os.path.basename(y)
+    return ad if re.fullmatch(r"sd[a-z]+|nvme\d+n\d+|mmcblk\d+", ad) and os.path.exists("/dev/" + ad) else None
+def smart_coz(b):
+    # 512 baytlık SMART tablosu: 30 kayıt x 12 bayt (kimlik, bayrak, değer, en kötü, 6 bayt ham)
+    if sum(b) & 255:
+        return None
+    a = {}
+    for i in range(30):
+        k = b[2 + 12 * i:14 + 12 * i]
+        if k[0]:
+            a[k[0]] = (k[3], int.from_bytes(k[5:9], "little"))
+    if not a:
+        return None
+    saat = a[9][1] & 0xFFFFFF if 9 in a else None
+    omur = next((a[k][0] for k in (231, 233, 202, 177) if k in a and 0 < a[k][0] <= 100), None)
+    return {"yenidenAyrilan": a.get(5, (0, 0))[1] & 0xFFFF, "bekleyen": a.get(197, (0, 0))[1] & 0xFFFF, "okunamayan": a.get(198, (0, 0))[1] & 0xFFFF,
+            "kablo": a.get(199, (0, 0))[1] & 0xFFFF, "saat": saat if saat is not None and saat < 200000 else None, "omur": omur}
+def disk_kimlik():
+    ad = kok_disk() if not KOK else None
+    if not ad:
+        return None
+    r = {"ad": oku("/sys/block/%s/device/model" % ad).strip()[:40] or ad, "donen": sayi_oku("/sys/block/%s/queue/rotational" % ad) == 1, "smart": None}
+    if ad.startswith("sd"):
+        try:
+            f = os.open("/dev/" + ad, os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                b = bytearray(516); b[0], b[2], b[3] = 0xB0, 0xD0, 1   # HDIO_DRIVE_CMD: SMART READ DATA (yalnız okur)
+                fcntl.ioctl(f, 0x031F, b, True)
+                r["smart"] = smart_coz(bytes(b[4:516]))
+            finally:
+                os.close(f)
+        except OSError:
+            pass
+    return r
+def disk_hizi():
+    # En çok 48 MB sıralı ve 40 küçük okuma, en çok 2 saniye; önbelleği doldurmaz (O_DIRECT)
+    ad = kok_disk() if not KOK else None
+    if not ad:
+        return None
+    try:
+        boy = (sayi_oku("/sys/block/%s/size" % ad) or 0) * 512
+        if boy < 2 ** 30:
+            return None
+        f, m = os.open("/dev/" + ad, os.O_RDONLY | os.O_DIRECT), mmap.mmap(-1, 2 ** 20)
+        try:
+            bas = (boy // 3) // 2 ** 20 * 2 ** 20; t = time.monotonic(); n = 0
+            while n < 48 and time.monotonic() - t < 1.2:
+                os.preadv(f, [m], bas + n * 2 ** 20); n += 1
+            hiz = n / max(0.001, time.monotonic() - t)
+            k, t, n = memoryview(m)[:4096], time.monotonic(), 0
+            while n < 40 and time.monotonic() - t < 0.8:
+                os.preadv(f, [k], (int.from_bytes(os.urandom(6), "little") % (boy // 4096)) * 4096); n += 1
+            gec = (time.monotonic() - t) * 1000 / n
+            k.release()
+        finally:
+            os.close(f)
+        return {"mbSn": round(hiz), "gecikmeMs": round(gec, 1)}
+    except (OSError, ValueError, BufferError):
+        return None
+def kisilma():
+    # İşlemcinin sıcaktan kendini kaç kez yavaşlattığı (bu açılışta)
+    kok, l = KOK + "/sys/devices/system/cpu", []
+    try:
+        for x in os.listdir(kok):
+            if re.fullmatch(r"cpu\d+", x):
+                l.append(sayi_oku(kok + "/" + x + "/thermal_throttle/core_throttle_count"))
+    except OSError:
+        return None
+    l = [x for x in l if x is not None]
+    return max(l) if l else None
+def acilis_suresi():
+    p = dict(x.split("=", 1) for x in komut(["systemctl", "show", "-p", "FinishTimestampMonotonic"]).splitlines() if "=" in x)
+    try:
+        sn = round(int(p["FinishTimestampMonotonic"]) / 1e6)
+    except (KeyError, ValueError):
+        return None
+    if sn <= 0:   # açılış henüz bitmedi
+        return None
+    yavas = []
+    for ad, dk, s in re.findall(r"([\w@.:\\-]+\.(?:service|mount|device)) (?:@\S+(?: \d[\d.]*m?s)? )?\+(?:(\d+)min )?([\d.]+m?s)", komut(["systemd-analyze", "critical-chain", "--no-pager"])):
+        v = (int(dk or 0) * 60 + float(s.rstrip("ms"))) if not s.endswith("ms") else 0
+        if v >= 3:
+            yavas.append({"ad": re.sub(r"\.(service|mount|device)$", "", ad)[:40], "sn": round(v)})
+    return {"sn": sn, "yavas": sorted(yavas, key=lambda x: -x["sn"])[:3]}
+def ag_kalitesi():
+    yol = None
+    for x in oku(PROC + "/net/route").splitlines()[1:]:
+        a = x.split()
+        if len(a) > 7 and a[1] == "00000000" and a[2] != "00000000" and (yol is None or int(a[6]) < yol[2]):
+            yol = (a[0], ".".join(str(int(a[2][i:i + 2], 16)) for i in (6, 4, 2, 0)), int(a[6]))
+    if not yol:
+        return None
+    n = KOK + "/sys/class/net/" + yol[0]
+    kablosuz, hiz = os.path.exists(n + "/wireless"), sayi_oku(n + "/speed")
+    r = {"kablosuz": kablosuz, "hiz": hiz if not kablosuz and hiz and hiz > 0 else None, "hata": sayi_oku(n + "/statistics/rx_crc_errors"), "kayip": None, "ms": None}
+    m = re.search(r"inet ([\d.]+/\d+)", komut(["ip", "-4", "-o", "addr", "show", "dev", yol[0], "scope", "global"]))
+    r["adres"] = m.group(1) if m else None
+    p = komut(["ping", "-n", "-q", "-c", "20", "-i", "0.2", "-W", "1", yol[1]], 8)
+    k, g = re.search(r"([\d.]+)% packet loss", p), re.search(r"= [\d.]+/([\d.]+)/", p)
+    if k and float(k.group(1)) < 100:   # hiç yanıt yoksa ağ geçidi ping'e kapalıdır, kayıp sayılmaz
+        r["kayip"], r["ms"] = round(float(k.group(1))), round(float(g.group(1)), 1) if g else None
+    return r
+def dokunmatik():
+    # Doğrudan dokunulan ekran (INPUT_PROP_DIRECT). kopma: son 7 günde USB'den kaç kez düştüğü
+    kok = KOK + "/sys/class/input"
+    try:
+        adlar = sorted(x for x in os.listdir(kok) if re.fullmatch(r"event\d+", x))
+    except OSError:
+        return None
+    for x in adlar:
+        try:
+            if not int((oku(kok + "/" + x + "/device/properties").split() or ["0"])[-1], 16) & 2:
+                continue
+        except ValueError:
+            continue
+        usb = [y for y in os.path.realpath(kok + "/" + x).split("/") if re.fullmatch(r"\d+-[\d.]+", y)]
+        return {"var": True, "ad": oku(kok + "/" + x + "/device/name").strip()[:40], "usb": usb[-1] if usb else None}
+    return {"var": False}
+def grafik():
+    # Masaüstü ve tarayıcı ekran kartını (/dev/dri) açmış mı; açmadıysa çizimi işlemci yapıyordur
+    def acik(p):
+        try:
+            return any(os.readlink(PROC + "/" + p + "/fd/" + f).startswith("/dev/dri/") for f in os.listdir(PROC + "/" + p + "/fd"))
+        except OSError:
+            return None
+    r = {"surucu": None, "masaustu": None, "tarayici": None}
+    for x in ("card0", "card1"):
+        y = KOK + "/sys/class/drm/" + x + "/device/driver"
+        if r["surucu"] is None and os.path.exists(y):
+            r["surucu"] = os.path.basename(os.path.realpath(y))
+    sekme = 0
+    for p in os.listdir(PROC):
+        if not p.isdigit():
+            continue
+        ad = oku(PROC + "/" + p + "/comm").strip()
+        if ad == "cinnamon":
+            r["masaustu"] = acik(p)
+        elif ad in ("chrome", "chromium"):
+            c = oku(PROC + "/" + p + "/cmdline").replace("\0", " ")   # Chrome yeniden adlandırınca ayraç boşluk olur
+            if "--type=gpu-process" in c:
+                r["tarayici"] = acik(p)
+            elif "--type=renderer" in c and "--extension-process" not in c:
+                sekme += 1
+    return r, sekme
+def saat_farki():
+    # Tahtanın saati ile internet saati (sn). Saat yanlışsa sertifika da geçmez; yalnız tarih okunduğu için denetlenmez.
+    if KOK:
+        return None
+    from email.utils import parsedate_to_datetime
+    for ad in ("ppng.io", "www.eba.gov.tr"):
+        try:
+            b = http.client.HTTPSConnection(ad, timeout=4, context=ssl._create_unverified_context())
+            t = time.time(); b.request("HEAD", "/"); d = b.getresponse().getheader("Date"); b.close()
+            if d:
+                return round((t + time.time()) / 2 - parsedate_to_datetime(d).timestamp())
+        except (OSError, http.client.HTTPException, ValueError, TypeError):
+            pass
+    return None
+def pardus():
+    m = re.search(r'^PRETTY_NAME="?([^"\n]+)', oku(KOK + "/etc/os-release"), re.M)
+    c = komut(["apt-get", "-s", "-q", "-o", "Debug::NoLocking=true", "dist-upgrade"], 10)
+    try:
+        yas = int((time.time() - os.stat(KOK + "/var/lib/apt/lists").st_mtime) / 86400)
+    except OSError:
+        yas = None
+    return {"ad": m.group(1)[:40] if m else None, "bekleyen": len(re.findall(r"^Inst ", c, re.M)) if c else None, "listeGun": yas, "yarim": bool(komut(["dpkg", "--audit"]).strip())}
+def cekirdek_kaydi():
+    # Son 7 günün çekirdek kaydından: çöken programlar, ekran kartı kilitlenmesi, USB kopmaları
+    c = komut(["journalctl", "_TRANSPORT=kernel", "--since=-7d", "-q", "--no-pager", "-o", "cat"], 9)
+    cok = {}
+    for ad in re.findall(r"^(?:traps: )?([^\[\n]{1,20})\[\d+\](?:: segfault at| trap | general protection)", c, re.M):
+        ad = AD.get(ad.strip(), ad.strip()); cok[ad] = cok.get(ad, 0) + 1
+    return {"coken": [{"ad": a, "adet": n} for a, n in sorted(cok.items(), key=lambda x: -x[1])[:5]], "ekranKarti": len(re.findall(r"GPU HANG|\*ERROR\*.*(?:hang|timed out)", c)),
+            "kopma": re.findall(r"usb (\d+-[\d.]+): USB disconnect", c)}
+def ek_olcumler(cpu, disk_bekleme, sure=11):
+    r = {"diskHiz": disk_hizi() if cpu < 70 and disk_bekleme < 25 else None, "kisilma": kisilma()}
+    isler = {"diskSaglik": disk_kimlik, "acilisSure": acilis_suresi, "agKalite": ag_kalitesi, "dokunma": dokunmatik, "grafik": grafik, "saatFarki": saat_farki, "pardus": pardus, "cekirdek": cekirdek_kaydi}
+    def yap(ad, f):
+        try:
+            r[ad] = f()
+        except Exception:   # tek ölçüm bozulursa ötekiler yine gider
+            r[ad] = None
+    l = [threading.Thread(target=yap, args=x, daemon=True) for x in isler.items()]
+    for t in l:
+        t.start()
+    son = time.monotonic() + sure
+    for t in l:
+        t.join(max(0, son - time.monotonic()))
+    r = {k: r.get(k) for k in ["diskHiz", "kisilma", *isler]}
+    g, c, d = r.pop("grafik"), r.pop("cekirdek"), r["dokunma"]
+    r["grafik"], r["sekme"] = g if g else (None, None)
+    r["coken"], r["ekranKarti"] = (c["coken"], c["ekranKarti"]) if c else (None, None)
+    if d and d.get("var"):
+        usb = d.pop("usb"); d["kopma"] = c["kopma"].count(usb) if c and usb else None
+    return r
 def olc():
     sure = float(os.environ.get("TAHTA_TEST_OLCUM", "5"))
     i0, s0, t0 = islemci(), surecler(), time.monotonic()
@@ -2650,6 +2860,7 @@ def olc():
         k = dict(x.split("=", 1) for x in komut(["loginctl", "show-session", s.split()[0], "-p", "Name", "-p", "Type", "-p", "Class"]).splitlines() if "=" in x)
         if k.get("Class") == "user" and k.get("Type") in ("x11", "wayland"):
             oturum.add(k.get("Name"))
+    ek = ek_olcumler(cpu, disk)
     l, simdi = kayitlar(), int(time.time())
     ol = olaylar(l, simdi)
     gunler = {}
@@ -2664,13 +2875,19 @@ def olc():
         "prog": en_cok(s0, s1, gecen), "oturum": len(oturum), "guncelleme": PARDUS in s1 and s1[PARDUS][0] > s0.get(PARDUS, [0])[0],
         "yenidenBaslat": os.path.exists(KOK + "/var/run/reboot-required"), "izleniyor": bool(l) and simdi - l[-1]["z"] < 900, "ilk": l[0]["z"] if l else None,
         "acilislar": acilislar(l, simdi), "olaySayi": len(ol), "olaylar": ol[:40],
-        "gunler": [{"gun": g, "cpu": round(x["c"] / x["n"]), "bellek": x["bm"], "isi": x["s"] or None} for g, x in sorted(gunler.items())][-GUN:]}, ensure_ascii=False))
+        "gunler": [{"gun": g, "cpu": round(x["c"] / x["n"]), "bellek": x["bm"], "isi": x["s"] or None} for g, x in sorted(gunler.items())][-GUN:], **ek}, ensure_ascii=False), flush=True)
+    os._exit(0)   # süresi dolan ölçüm beklenmez
 
 {"izle": izle, "olc": olc}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("izle ya da olc"))()
 PY
 }
 if [ "$MOD" = "saglik-rapor" ]; then
   [ -n "$KOK" ] || [ "$(id -u)" -eq 0 ] || { echo "[HATA] --saglik-rapor root ister."; exit 1; }
+  # Ayrı ve düşük öncelikli serviste çalışır: çağıran servisin bellek sınırına takılmaz, dersi yavaşlatmaz.
+  if [ -z "$KOK" ] && [ -x "$SAGLIK_ARAC" ] && command -v systemd-run >/dev/null 2>&1; then
+    CIKTI="$(systemd-run --quiet --pipe --wait --collect -p Nice=10 -p IOSchedulingClass=idle -p MemoryMax=400M -p RuntimeMaxSec=25 /usr/bin/python3 "$SAGLIK_ARAC" olc 2>/dev/null </dev/null)"
+    [ -n "$CIKTI" ] && { printf '%s\n' "$CIKTI"; exit 0; }
+  fi
   python3 <(saglik_kod) olc
   exit $?
 fi
@@ -3289,7 +3506,7 @@ if [ "$MOD" = "cek" ]; then
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_DUZEN="$KOK$DUZEN_DOSYA" C_DUZEN_MODU="$KOK$DUZEN_MODU" C_KOK="$KOK" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_YARIM="$KOK$UZAK_YARIM" C_DUZEN="$KOK$DUZEN_DOSYA" C_DUZEN_MODU="$KOK$DUZEN_MODU" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -3805,6 +4022,12 @@ if katildi is not None:
     if not tahta_hata and not duzen_hata:
         os.remove(e["C_YENI"])
 is_yapildi = False
+# Yarıda kalan paket (2.23.0): iş sürerken tahta kapanırsa işaret kalır. Bir kez daha denenir, yine bitmezse hata bildirilir.
+try:
+    yarim = json.load(open(e["C_YARIM"], encoding="utf-8"))
+    yarim = yarim if isinstance(yarim, dict) else {}
+except (OSError, ValueError):
+    yarim = {}
 # Okul paketi önce, tahta paketi sonra: ikisi aynı ayara dokunursa tahtaya özel olan kalır.
 for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", e["C_SURUM_DOSYA"]),
                                    (tahta_belge, "betik-tahta", "Tahta paketi", "tahta: ", e["C_TAHTA_SURUM_DOSYA"])):
@@ -3815,7 +4038,13 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
         continue
     g, alan = d
     onceki = onceki_oku(dosya)
-    if g["surum"] <= onceki:
+    kalan = yarim.get(tur) if isinstance(yarim.get(tur), dict) and yarim[tur].get("surum") == g["surum"] == onceki else None
+    if kalan and kalan.get("deneme") != 1:
+        is_yapildi = True
+        hatalar.append(on + "iş iki kez yarıda kaldı, yeniden gönderin")
+        gunluk("[HATA] %s %d iki kez yarıda kaldı, bırakıldı." % (ad, g["surum"]))
+        continue
+    if g["surum"] <= onceki and not kalan:
         print("[BİLGİ] %s %d zaten uygulandı." % (ad, g["surum"]))
         continue
     # Önce işaretle: yarıda kalan ya da tahtayı bozan bir paket her açılışta yeniden çalışmaz (panelden yeniden gönderilir).
@@ -3834,6 +4063,10 @@ for belge, tur, ad, on, dosya in ((okul_belge, "betik-okul", "Okul paketi", "", 
     yalniz_im = isinstance(g.get("yerImleri"), list) and not (g.get("betik") or g.get("adimlar") or g.get("sistem") or g.get("duzen") or g.get("otoGiris"))
     bildirim("suruyor", "Yer imleri yenileniyor, lütfen bekleyiniz." if yalniz_im else "Lütfen tahtayı kapatmayınız. Birkaç dakika sürebilir." if not g.get("sistem") or (ZIL and g.get("sistemZaman") == "acilista") else "Lütfen tahtayı kapatmayınız.\nSistem güncellemesi uzun sürebilir.")
     is_yapildi = True
+    if kalan:
+        gunluk("[BİLGİ] Paket yarıda kalmıştı, yeniden deneniyor.")
+    yarim[tur] = {"surum": g["surum"], "deneme": 2 if kalan else 1}
+    yaz(e["C_YARIM"], json.dumps(yarim))
     uygula(g, alan, on)
 
 # Yeni katılan tahta: okulun masaüstü düzeni (2.14.0). Paketlerden biri düzen getirdiyse o kalır.
@@ -3869,6 +4102,10 @@ durum = {"okul": okul, "tahta": tahta, "ad": socket.gethostname()[:60], "betik":
          "sonuc": sonuc, "ozet": ozet, "paketSayisi": paket_sayisi if paket_sayisi is not None else -1,
          "yenidenBaslat": yeniden, "zaman": int(time.time() * 1000), "sureSn": int(time.time() - bas), "tahtaPaket": tahta_surum}
 yaz(e["C_SON"], json.dumps(durum, ensure_ascii=False))
+try:
+    os.remove(e["C_YARIM"])
+except OSError:
+    pass
 bildirim("hata" if sonuc == "hata" else "bitti")
 gunluk("[%s] Paket (okul %d, tahta %d): %s" % ({"tamam": "OK", "uyari": "UYARI", "hata": "HATA"}[sonuc], okul_surum, tahta_surum, ozet))
 
@@ -4297,6 +4534,16 @@ if macler and ag:
     except OSError as x:
         print("[UYARI] Uyandırma paketi gönderilemedi: %s" % x)
 # 2.18.0: panelde "uygulanıyor %45 / bitti" için işin durumu da döner (Firestore okuması gerekmez)
+def ekran_karanlik():
+    # Ekran güç tasarrufunda mı (panelden karartılmış ya da kendiliğinden)? Oturum yoksa None. (2.23.0)
+    if KOK:
+        return os.path.exists(KOK + "/ekran-karanlik")
+    o = oturum()
+    try:
+        m = re.search(r"Monitor is (?:in )?(\w+)", subprocess.run(["runuser", "-u", o[0], "--", "env", "DISPLAY=" + o[1], "XAUTHORITY=" + o[2], "LC_ALL=C", "xset", "q"], capture_output=True, text=True, timeout=5).stdout) if o else None
+    except (OSError, subprocess.SubprocessError):
+        m = None
+    return m.group(1) != "On" if m else None
 def is_durumu():
     try:
         s = json.loads(oku(e["W_SON"]) or "{}")
@@ -4305,7 +4552,7 @@ def is_durumu():
     y = oku(e["W_YUZDE"])
     def sayi_mi(v):
         return v if type(v) is int else None
-    return {"suruyor": e["W_MESGUL"] == "1", "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
+    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
             "paket": sayi_mi(s.get("paket")), "tahtaPaket": sayi_mi(s.get("tahtaPaket"))}
 yanitla({"is": is_durumu(), "mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
 PY
@@ -4980,7 +5227,7 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
     systemctl disable --now tahta-ayar-saglik.service >/dev/null 2>&1
     rm -f "$SAGLIK_SERVIS" "$SAGLIK_ARAC"; rm -rf "$SAGLIK_KAYIT"; rmdir "$(dirname "$SAGLIK_ARAC")" 2>/dev/null
-    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$DUZEN_MODU" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$KURULUM_YOLU_DOSYA"
+    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$DUZEN_MODU" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$UZAK_YARIM" "$KURULUM_YOLU_DOSYA"
     rm -rf "$KOK$KILIT_DEPO"
     rm -rf /run/tahta-ayar
     systemctl daemon-reload

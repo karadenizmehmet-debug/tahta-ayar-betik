@@ -392,6 +392,17 @@ dogrula "yanlış imzalı mesaj gösterilmez" '[ ! -f "$KOK/run/tahta-ayar/mesaj
 Y="$(mesajzil "{$KIM,\"metin\":\"eski\",\"zaman\":$(( ($(date +%s) - 1200) * 1000 ))}")"; rm -f "$KOK/var/lib/tahta-kurulum/wol-gorulen.json"; dinle
 dogrula "20 dakika önceki mesaj gösterilmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" mesaj)" = saat ] && [ ! -f "$KOK/run/tahta-ayar/mesaj.json" ]'
 
+echo "== Yarıda kalan iş (2.23.0) =="
+YA="$KOK/var/lib/tahta-kurulum/uzak-yarim.json"; YS="$KOK/var/lib/tahta-kurulum/uzak-surum"; YE="$(cat "$YS" 2>/dev/null)"
+paket "{\"okul\":\"$UZUN\",\"surum\":5000,\"adimlar\":[\"chrome\"]}"; echo 5000 > "$YS"; echo '{"betik-okul":{"surum":5000,"deneme":1}}' > "$YA"; YD="$KOK/fs/durum-$UZUN--t-0123456789.json"; rm -f "$YD"
+bash "$KURULU" --cek >/dev/null
+dogrula "yarıda kalan paket açılışta bir kez daha denenir, sonuç bildirilir" '[ "$(oz "$YD" paket)" = 5000 ] && [ "$(oz "$YD" sonuc)" != hata ] && [ ! -f "$YA" ]'
+rm -f "$YD"; bash "$KURULU" --cek >/dev/null
+dogrula "biten paket bir daha çalışmaz" '[ ! -f "$YD" ]'
+echo '{"betik-okul":{"surum":5000,"deneme":2}}' > "$YA"; bash "$KURULU" --cek >/dev/null
+dogrula "iki kez yarıda kalan bırakılır, hata bildirilir" '[ "$(oz "$YD" sonuc)" = hata ] && oz "$YD" ozet | grep -q "iki kez yarıda" && [ ! -f "$YA" ]'
+rm -f "$YD" "$KOK/fs/paket.json"; [ -n "$YE" ] && echo "$YE" > "$YS"
+
 echo "== Seçmeli geri alma paketi (2.20.0) =="
 TD="$KOK/fs/durum-$UZUN--t-0123456789.json"; echo '{}' > "$KOK/var/lib/tahta-kurulum/masaustu-duzeni.json"
 paket "{$KIM,\"surum\":900,\"sifirla\":[\"duzen\"]}" "" "$GIZLI" tahta-paket.json; bash "$KURULU" --cek >/dev/null
@@ -410,6 +421,8 @@ istekzil "{$KIM,\"is\":\"karart\"}" "$BASKA" >/dev/null; dinle
 dogrula "yanlış imzalı istek uygulanmaz" '[ "$(grep -c . "$KOK/ekran-giden")" = 2 ]'
 Y="$(istekzil "{$KIM,\"is\":\"durum\"}")"; dinle
 dogrula "durum: sürüm ve ayarlar döner, okul bilgisi dönmez" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.surum)" = "$(sed -n "s/^SURUM=\"\(.*\)\"$/\1/p" "$KURULU" | head -1)" ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.ayarlar)" ] && [ -z "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.uzak)" ]'
+touch "$KOK/ekran-karanlik"; Y="$(wolzil "{$KIM,\"zaman\":$(date +%s)000}")"; dinle; rm -f "$KOK/ekran-karanlik"
+dogrula "ekranın karartılmış olduğu panele bildirilir (2.23.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.karanlik)" = true ]'
 Y="$(istekzil "{$KIM,\"is\":\"saglik\"}")"; dinle
 dogrula "sağlık: ölçüm panele döner (2.21.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" istek)" = tamam ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.cekirdek)" -ge 1 ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.prog)" ]'
 dogrula "sağlık servisi ve aracı kurulu" '[ -x "$KOK/usr/local/lib/tahta-ayar/tahta-saglik" ] && [ -f "$KOK/etc/systemd/system/tahta-ayar-saglik.service" ]'
