@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.25.0"
+SURUM="2.26.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2559,6 +2559,13 @@ def izle():
         # Öğretmen "Tahta takıldı"ya dokundu: son 5 dakikanın en yüksekleri ve şu an en çok yoranlar
         z, b = int(time.time()), bellek()
         h = list(halka) or [(0, b["yuzde"], 0, None)]
+        # 2.26.0: panelin en üstündeki uyarı için son bildirim ayrı dosyada durur
+        try:
+            with open(DIZIN + "/bildirim.json.yeni", "w") as f:
+                json.dump({"z": z, "cpu": round(max(x[0] for x in h)), "bellek": round(max([x[1] for x in h] + [b["yuzde"]]))}, f)
+            os.replace(DIZIN + "/bildirim.json.yeni", DIZIN + "/bildirim.json")
+        except OSError:
+            pass
         yaz({"z": z, "k": "olay", "tur": "bildirim", "bas": z, "son": z, "en": 0, "prog": en_cok(sur, surecler(), time.monotonic() - sur_z)[:4],
              "olcu": {"cpu": max(x[0] for x in h), "bellek": max([x[1] for x in h] + [b["yuzde"]]), "disk": max(x[2] for x in h), "isi": max((x[3] or 0) for x in h) or None, "eba": gecikme("www.eba.gov.tr") if not KOK else 25}})
     def dur(*_):
@@ -4792,6 +4799,13 @@ def pardus_bekleyen():
         return p["bekleyen"] if type(p["bekleyen"]) is int and time.time() - p["z"] < 8 * 86400 else None
     except (ValueError, KeyError, TypeError):
         return None
+def son_bildirim():
+    # "Tahta takıldı" düğmesine son dokunuş (2.26.0). 3 günden eskisi bildirilmez.
+    try:
+        p = json.loads(oku(KOK + "/var/log/tahta-saglik/bildirim.json") or "{}")
+        return {a: p[a] for a in ("z", "cpu", "bellek")} if all(type(p[a]) is int for a in ("z", "cpu", "bellek")) and time.time() - p["z"] < 3 * 86400 else None
+    except (ValueError, KeyError, TypeError):
+        return None
 def is_durumu():
     try:
         s = json.loads(oku(e["W_SON"]) or "{}")
@@ -4800,7 +4814,7 @@ def is_durumu():
     y = oku(e["W_YUZDE"])
     def sayi_mi(v):
         return v if type(v) is int else None
-    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "pardus": pardus_bekleyen(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
+    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "pardus": pardus_bekleyen(), "takildi": son_bildirim(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
             "paket": sayi_mi(s.get("paket")), "tahtaPaket": sayi_mi(s.get("tahtaPaket"))}
 yanitla({"is": is_durumu(), "mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
 PY

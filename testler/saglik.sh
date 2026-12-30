@@ -93,7 +93,7 @@ dogrula("SMART tablosu çözülür, bozuk tablo atılır", x == {"yenidenAyrilan
 print("== Soğutma testi, disk geçmişi, sıcaklık karşılaştırması (2.24.0) ==")
 import threading
 def isi_yaz(t, v): 
-    y = t.kok + "/sys/class/hwmon/hwmon0"; os.makedirs(y, exist_ok=True); open(y + "/name", "w").write("coretemp\n"); open(y + "/temp1_input.y", "w").write(str(v * 1000)); os.replace(y + "/temp1_input.y", y + "/temp1_input")
+    y = t.kok + "/sys/class/hwmon/hwmon0"; os.makedirs(y, exist_ok=True); os.path.exists(y + "/name") or open(y + "/name", "w").write("coretemp\n"); open(y + "/temp1_input.y", "w").write(str(v * 1000)); os.replace(y + "/temp1_input.y", y + "/temp1_input")
 def sogut(t, f):
     # f(geçen sn) -> sıcaklık; sahte tahta: 0,8 sn boş (4 x 0,2), 2,8 sn yük, 1 sn soğuma
     dur, b = threading.Event(), time.time()
@@ -118,6 +118,8 @@ dogrula("istek dosyasını öğretmen yazabilir, klasörü değiştiremez", os.s
 for _ in range(3): open(f0, "w").write("."); t.sur(0.3)
 t.kapat(); b = [o for o in t.rapor()["olaylar"] if o["tur"] == "bildirim"]
 dogrula("düğme: son dakikaların durumu yazılır, üst üste basma tek kayıt", len(b) == 1 and b[0]["olcu"]["bellek"] == 88 and b[0]["olcu"]["cpu"] >= 60 and b[0]["prog"][0]["ad"] == "Chrome")
+p = json.load(open(t.kok + "/var/log/tahta-saglik/bildirim.json"))
+dogrula("son bildirim panel uyarısı için ayrı dosyaya yazılır (2.26.0)", p["bellek"] == 88 and p["cpu"] >= 60 and type(p["cpu"]) is int and time.time() - p["z"] < 60)
 gz = lambda gun, saat: {"k": "ozet", "z": int(time.mktime((*time.localtime(time.time() - gun * 86400)[:3], saat, 0, 0, 0, 0, -1)))}
 dogrula("gece açık kalma: gece başına bir sayılır", ns["gece_acik"]([gz(1, 2), gz(1, 3), gz(2, 3), gz(3, 10), gz(20, 3)]) == 2)
 t = Tahta(); h = t.kok + "/sys/class/hwmon/hwmon1"; os.makedirs(h); open(h + "/fan1_input", "w").write("1450\n"); open(h + "/fan2_input", "w").write("0\n")
