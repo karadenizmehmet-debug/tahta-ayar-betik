@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.24.1"
+SURUM="2.25.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2402,6 +2402,8 @@ FIRESTORE_ANAHTAR='AIzaSyB9mFJzlFR-Bm87jn9WbzHlVu-_kzdN1c4'
 # Hafif izleyici iki modda da (kilitli, yalnız betik) çalışır. Kayıt tahtada kalır (/var/log/tahta-saglik, 7 gün); panel yalnız
 # istenince okur: --saglik-rapor. İnternete ya da Firestore'a kendiliğinden bir şey gitmez.
 SAGLIK_ARAC="/usr/local/lib/tahta-ayar/tahta-saglik"
+TAKILDI_ARAC="/usr/local/lib/tahta-ayar/tahta-takildi"   # 2.25.0
+TAKILDI_UYGULAMA="/usr/share/applications/tahta-takildi.desktop"
 SAGLIK_SERVIS="/etc/systemd/system/tahta-ayar-saglik.service"
 SAGLIK_KAYIT="/var/log/tahta-saglik"
 saglik_kod() {
@@ -2411,7 +2413,7 @@ saglik_kod() {
 #   tahta-saglik izle  -> 15 sn'de bir /proc'a bakar; 5 dakikada bir özet satır, sorun olunca olay yazar (tahta-ayar-saglik.service)
 #   tahta-saglik olc   -> şimdi ölçer, son 7 günün olaylarıyla tek satır JSON yazar (panelin "Sağlık" düğmesi)
 # Yalnız program adı kaydedilir; pencere başlığı, site ya da dosya adı okunmaz. İnternete bir şey göndermez.
-import fcntl, hashlib, http.client, json, mmap, os, re, signal, socket, ssl, subprocess, sys, threading, time
+import collections, fcntl, hashlib, http.client, json, mmap, os, re, signal, socket, ssl, subprocess, sys, threading, time
 KOK = os.environ.get("TAHTA_TEST_KOK", "")
 PROC = os.environ.get("TAHTA_TEST_PROC", "/proc")
 DIZIN = KOK + "/var/log/tahta-saglik"
@@ -2551,6 +2553,14 @@ def izle():
     if onceki and son[-1].get("k") != "kapanis" and onceki[-1].get("b") != acilis_no:
         yaz({"z": int(time.time()), "k": "olay", "tur": "ani", "bas": son[-1]["z"], "son": son[-1]["z"]})
     yaz({"z": int(time.time()), "k": "basladi", "b": acilis_no, "u": int(acilis_sn())})
+    istek_hazirla()
+    son_istek, son_bildirim, halka = istek_zamani(), 0, collections.deque(maxlen=max(1, round(300 / aralik)) if aralik >= 1 else 20)
+    def bildirimi_yaz(simdi_cpu):
+        # Öğretmen "Tahta takıldı"ya dokundu: son 5 dakikanın en yüksekleri ve şu an en çok yoranlar
+        z, b = int(time.time()), bellek()
+        h = list(halka) or [(0, b["yuzde"], 0, None)]
+        yaz({"z": z, "k": "olay", "tur": "bildirim", "bas": z, "son": z, "en": 0, "prog": en_cok(sur, surecler(), time.monotonic() - sur_z)[:4],
+             "olcu": {"cpu": max(x[0] for x in h), "bellek": max([x[1] for x in h] + [b["yuzde"]]), "disk": max(x[2] for x in h), "isi": max((x[3] or 0) for x in h) or None, "eba": gecikme("www.eba.gov.tr") if not KOK else 25}})
     def dur(*_):
         for t in list(acik):
             bitir(t)
@@ -2566,7 +2576,14 @@ def izle():
     sur, sur_z, i0, oom0 = surecler(), time.monotonic(), islemci(), oom()
     t0, birikim, tur = time.monotonic(), [], 0
     while True:
-        time.sleep(aralik)
+        bitis = time.monotonic() + aralik
+        while time.monotonic() < bitis:
+            time.sleep(max(0, min(1, aralik, bitis - time.monotonic())))
+            y = istek_zamani()
+            if y != son_istek:
+                son_istek = y
+                if time.monotonic() - son_bildirim >= 60 or not son_bildirim:   # üst üste basma tek kayıt
+                    son_bildirim = time.monotonic(); bildirimi_yaz(0)
         z, t1, i1, b, s = int(time.time()), time.monotonic(), islemci(), bellek(), isi()
         gecen, (cpu, disk) = t1 - t0, yuk(i0, i1)
         # monotonic uyku kipinde ilerlemez: gecikme gerçekten tahtanın donmasıdır
@@ -2589,7 +2606,9 @@ def izle():
                 ust[t] = min(0, ust.get(t, 0)) - 1
                 if t in acik and ust[t] <= -3:
                     bitir(t)
-        birikim.append((cpu, b["yuzde"], disk, s)); tur += 1
+        birikim.append((cpu, b["yuzde"], disk, s)); halka.append((cpu, b["yuzde"], disk, s)); tur += 1
+        if tur % 240 == 30:   # saatte bir bakılır, günde bir sayılır
+            pardus_zamani()
         if tur % 5760 == 40:   # açılıştan 10 dakika sonra ve günde bir: disk sayaçları
             try:
                 d = disk_kimlik(); disk_gecmisi(d["smart"] if d else None)
@@ -2626,7 +2645,7 @@ def olaylar(l, simdi):
     for k in l:
         if k.get("k") != "olay" or not isinstance(k.get("bas"), int) or k["bas"] < simdi - GUN * 86400:
             continue
-        o = {a: k[a] for a in ("tur", "bas", "son", "en", "acik") if a in k}
+        o = {a: k[a] for a in ("tur", "bas", "son", "en", "acik", "olcu") if a in k}
         o["prog"] = [{a: p.get(a) for a in ("ad", "mb", "cpu")} for p in k.get("prog", [])[:3] if isinstance(p, dict)]
         d[(k.get("tur"), k["bas"])] = o
     return sorted(d.values(), key=lambda o: -o["bas"])
@@ -2853,6 +2872,81 @@ def cekirdek_kaydi():
         ad = AD.get(ad.strip(), ad.strip()); cok[ad] = cok.get(ad, 0) + 1
     return {"coken": [{"ad": a, "adet": n} for a, n in sorted(cok.items(), key=lambda x: -x[1])[:5]], "ekranKarti": len(re.findall(r"GPU HANG|\*ERROR\*.*(?:hang|timed out)", c)),
             "kopma": re.findall(r"usb (\d+-[\d.]+): USB disconnect", c)}
+# ---- 2.25.0: bekleyen Pardus güncellemesi (günde bir), gece açık kalma, fan, bellek modülleri, "Tahta takıldı" düğmesi ----
+ISTEK = KOK + "/run/tahta-saglik/takildi"
+def pardus_say():
+    # Ayrı serviste çalışır (apt belleği günlüğün sınırını aşar). Paket listesi 7 günden eskiyse önce yenilenir.
+    p = pardus()
+    if p["listeGun"] is None or p["listeGun"] >= 7:
+        komut(["apt-get", "update", "-qq", "-o", "DPkg::Lock::Timeout=5", "-o", "Acquire::http::Timeout=20", "-o", "Acquire::https::Timeout=20"], 300)
+        p = pardus()
+    if p["bekleyen"] is not None:
+        os.makedirs(DIZIN, exist_ok=True)
+        with open(DIZIN + "/pardus.json.yeni", "w") as f:
+            json.dump({"z": int(time.time()), "bekleyen": p["bekleyen"], "yarim": p["yarim"]}, f)
+        os.replace(DIZIN + "/pardus.json.yeni", DIZIN + "/pardus.json")
+def pardus_zamani():
+    try:
+        z = json.loads(oku(DIZIN + "/pardus.json") or "{}").get("z", 0)
+    except (ValueError, AttributeError):
+        z = 0
+    if time.time() - z < 20 * 3600 or KOK:
+        return
+    try:
+        subprocess.Popen(["systemd-run", "--quiet", "--collect", "--unit=tahta-ayar-pardus-say", "-p", "Nice=15", "-p", "IOSchedulingClass=idle", "-p", "MemoryMax=400M", "-p", "RuntimeMaxSec=400",
+                          "/usr/bin/python3", os.path.realpath(sys.argv[0]), "pardus"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+def istek_hazirla():
+    # Öğretmen oturumunun yazabildiği tek dosya; içeriği okunmaz, yalnız değişme zamanına bakılır
+    try:
+        os.makedirs(os.path.dirname(ISTEK), exist_ok=True); os.chmod(os.path.dirname(ISTEK), 0o755)
+        if not os.path.exists(ISTEK):
+            open(ISTEK, "w").close()
+        os.chmod(ISTEK, 0o666)
+    except OSError:
+        pass
+def istek_zamani():
+    try:
+        return os.lstat(ISTEK).st_mtime_ns
+    except OSError:
+        return 0
+def gece_acik(l):
+    # Son 7 günde 01.00-05.00 arasında çalışırken görüldüğü gece sayısı
+    return len({time.strftime("%Y-%m-%d", time.localtime(k["z"])) for k in l if k.get("k") == "ozet" and 1 <= time.localtime(k["z"]).tm_hour < 5 and k["z"] > time.time() - GUN * 86400})
+def fanlar():
+    d = []
+    try:
+        for x in sorted(os.listdir(KOK + "/sys/class/hwmon")):
+            y = KOK + "/sys/class/hwmon/" + x
+            d += [v for v in (sayi_oku(y + "/" + f) for f in sorted(os.listdir(y)) if re.fullmatch(r"fan\d+_input", f)) if v is not None]
+    except OSError:
+        pass
+    return d[:6] or None
+def bellek_modulleri():
+    # SMBIOS tür 17: yuva başına bir kayıt. 0x0C boy (MB; 15. bit KB), 0x7FFF ise 0x1C'deki uzun boy
+    kok, m, yuva = KOK + "/sys/firmware/dmi/entries", [], 0
+    try:
+        adlar = [x for x in os.listdir(kok) if x.startswith("17-")]
+    except OSError:
+        return None
+    for x in adlar:
+        try:
+            with open(kok + "/" + x + "/raw", "rb") as f:
+                b = f.read()
+        except OSError:
+            continue
+        if len(b) < 0x0E:
+            continue
+        yuva += 1
+        n = int.from_bytes(b[0x0C:0x0E], "little")
+        if n == 0x7FFF and len(b) >= 0x20:
+            n = int.from_bytes(b[0x1C:0x20], "little") & 0x7FFFFFFF
+        elif n & 0x8000:
+            n = (n & 0x7FFF) // 1024
+        if 0 < n != 0xFFFF:
+            m.append(n)
+    return {"moduller": sorted(m, reverse=True)[:8], "yuva": yuva} if yuva else None
 def orta(l):
     l = sorted(l)
     return l[len(l) // 2] if l else None
@@ -2927,7 +3021,8 @@ def ek_olcumler(cpu, disk_bekleme, sure=11):
         r["diskGecmis"] = disk_gecmisi((r["diskSaglik"] or {}).get("smart"))
     except Exception:
         r["diskGecmis"] = None
-    r["isiYuk"], r["model"] = isi_yuk(kayitlar()), islemci_modeli()
+    kl = kayitlar()
+    r["isiYuk"], r["model"], r["geceAcik"], r["fan"], r["ram"] = isi_yuk(kl), islemci_modeli(), gece_acik(kl), fanlar(), bellek_modulleri()
     g, c, d = r.pop("grafik"), r.pop("cekirdek"), r["dokunma"]
     r["grafik"], r["sekme"] = g if g else (None, None)
     r["coken"], r["ekranKarti"] = (c["coken"], c["ekranKarti"]) if c else (None, None)
@@ -2968,7 +3063,7 @@ def olc():
         "gunler": [{"gun": g, "cpu": round(x["c"] / x["n"]), "bellek": x["bm"], "isi": x["s"] or None} for g, x in sorted(gunler.items())][-GUN:], **ek}, ensure_ascii=False), flush=True)
     os._exit(0)   # süresi dolan ölçüm beklenmez
 
-{"izle": izle, "olc": olc, "sogut": sogut}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("izle ya da olc"))()
+{"izle": izle, "olc": olc, "sogut": sogut, "pardus": pardus_say}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit("izle ya da olc"))()
 PY
 }
 if [ "$MOD" = "sogutma-testi" ]; then
@@ -2989,6 +3084,53 @@ if [ "$MOD" = "saglik-rapor" ]; then
   python3 <(saglik_kod) olc
   exit $?
 fi
+# "Tahta takıldı" düğmesi (2.25.0): öğretmen dokununca günlüğe o an işaretlenir. Yönetici yetkisi istemez, soru sormaz.
+takildi_kod() {
+  cat <<'PY'
+#!/usr/bin/python3
+# Tahta Ayar: "Tahta takıldı" düğmesi. Mehmet Karadeniz, 2026-2027
+import os
+import gi
+gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+try:
+    fd = os.open("/run/tahta-saglik/takildi", os.O_WRONLY)
+    os.write(fd, b"."); os.close(fd)
+    yazi, alt = "Kaydedildi, teşekkürler", "Bu andaki durum incelenmek üzere kaydedildi."
+except OSError:
+    yazi, alt = "Kaydedilemedi", "Lütfen bilişim öğretmenine bildirin."
+c = Gtk.CssProvider()
+c.load_from_data(b"window{background:#1e3a5f}.b{color:#fff;font-size:26px;font-weight:600}.a{color:#c8d6e8;font-size:17px}")
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), c, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+w = Gtk.Window(type=Gtk.WindowType.POPUP); w.set_position(Gtk.WindowPosition.CENTER)
+k = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=34)
+for m, s in ((yazi, "b"), (alt, "a")):
+    e = Gtk.Label(label=m); e.get_style_context().add_class(s); k.add(e)
+w.add(k); w.show_all()
+GLib.timeout_add(3500, Gtk.main_quit); Gtk.main()
+PY
+}
+takildi_yaz() {
+  local uyg="$KOK$TAKILDI_UYGULAMA" arac="$KOK$TAKILDI_ARAC" d
+  takildi_kod | cmp -s - "$arac" || { takildi_kod > "$arac.yeni" && chmod 755 "$arac.yeni" && mv -f "$arac.yeni" "$arac"; }
+  if [ ! -f "$uyg" ]; then
+    mkdir -p "$(dirname "$uyg")"
+    printf '[Desktop Entry]\nType=Application\nName=Tahta takıldı\nComment=Tahta yavaşladığında ya da takıldığında dokunun\nExec=/usr/bin/python3 %s\nIcon=dialog-warning\nTerminal=false\nCategories=Utility;\n' "$TAKILDI_ARAC" > "$uyg"; chmod 644 "$uyg"
+  fi
+  # Masaüstüne öğretmen hesabıyla kopyalanır. Nemo yeni simgeyi boş kareye koyar, ötekiler oynamaz.
+  d="$(getent passwd "$KULLANICI" 2>/dev/null | cut -d: -f6)"
+  [ -n "$KOK" ] && d="$KOK/home/$KULLANICI"
+  [ -n "$d" ] || return 0
+  for d in "$d/Masaüstü" "$d/Desktop"; do
+    [ -d "$d" ] || continue
+    if [ ! -e "$d/tahta-takildi.desktop" ]; then
+      if [ -n "$KOK" ]; then install -m 755 "$uyg" "$d/tahta-takildi.desktop"
+      else runuser -u "$KULLANICI" -- install -m 755 "$uyg" "$d/tahta-takildi.desktop" 2>/dev/null; fi
+    fi
+    break
+  done
+  return 0
+}
 saglik_esitle() {
   [ -f "$KOK$KURULU_YOL" ] || return 0
   local birim degisti=0
@@ -3007,6 +3149,7 @@ WantedBy=multi-user.target"
   if ! saglik_kod | cmp -s - "$KOK$SAGLIK_ARAC"; then
     saglik_kod > "$KOK$SAGLIK_ARAC.yeni" && chmod 755 "$KOK$SAGLIK_ARAC.yeni" && mv -f "$KOK$SAGLIK_ARAC.yeni" "$KOK$SAGLIK_ARAC"; degisti=1
   fi
+  takildi_yaz
   if [ "$(cat "$KOK$SAGLIK_SERVIS" 2>/dev/null)" != "$birim" ]; then printf '%s\n' "$birim" > "$KOK$SAGLIK_SERVIS"; degisti=1; fi
   [ -z "$KOK" ] || return 0
   if [ "$degisti" -eq 1 ]; then
@@ -4642,6 +4785,13 @@ def ekran_karanlik():
     except (OSError, subprocess.SubprocessError):
         m = None
     return m.group(1) != "On" if m else None
+def pardus_bekleyen():
+    # Günlük sayım (2.25.0). 8 günden eski sayım bildirilmez.
+    try:
+        p = json.loads(oku(KOK + "/var/log/tahta-saglik/pardus.json") or "{}")
+        return p["bekleyen"] if type(p["bekleyen"]) is int and time.time() - p["z"] < 8 * 86400 else None
+    except (ValueError, KeyError, TypeError):
+        return None
 def is_durumu():
     try:
         s = json.loads(oku(e["W_SON"]) or "{}")
@@ -4650,7 +4800,7 @@ def is_durumu():
     y = oku(e["W_YUZDE"])
     def sayi_mi(v):
         return v if type(v) is int else None
-    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
+    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "pardus": pardus_bekleyen(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
             "paket": sayi_mi(s.get("paket")), "tahtaPaket": sayi_mi(s.get("tahtaPaket"))}
 yanitla({"is": is_durumu(), "mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
 PY
@@ -4741,6 +4891,7 @@ cikti_bitir() {
     cat "$CIKTI_GUNLUK" >> "$KAYIT_DOSYA" 2>/dev/null
   fi
   local ozet
+  [ "$SISTEM_GUNCELLE" -eq 1 ] && rm -f "$KOK$SAGLIK_KAYIT/pardus.json"   # sayım bir saat içinde yenilenir
   ozet="$(O_KOD="$kod" O_MOD="$MOD" O_SISTEM="$SISTEM_GUNCELLE" O_PAKET="$GUNCELLENEN" O_SURUM="$SURUM" O_ADIMLAR="$ADIMLAR" O_BAS="$BASLANGIC" \
     O_UYARI="$PANEL_UYARI" python3 - "$CIKTI_GUNLUK" <<'PY'
 import json, os, re, sys, time
@@ -5326,7 +5477,9 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
     systemctl disable --now tahta-ayar-saglik.service >/dev/null 2>&1
-    rm -f "$SAGLIK_SERVIS" "$SAGLIK_ARAC"; rm -rf "$SAGLIK_KAYIT"; rmdir "$(dirname "$SAGLIK_ARAC")" 2>/dev/null
+    rm -f "$SAGLIK_SERVIS" "$SAGLIK_ARAC" "$TAKILDI_ARAC" "$TAKILDI_UYGULAMA"
+    for d in "$(getent passwd "$KULLANICI" | cut -d: -f6)"; do [ -n "$d" ] && rm -f "$d/Masaüstü/tahta-takildi.desktop" "$d/Desktop/tahta-takildi.desktop"; done
+    rm -rf "$SAGLIK_KAYIT"; rmdir "$(dirname "$SAGLIK_ARAC")" 2>/dev/null
     rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$DUZEN_MODU" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$UZAK_YARIM" "$KURULUM_YOLU_DOSYA"
     rm -rf "$KOK$KILIT_DEPO"
     rm -rf /run/tahta-ayar

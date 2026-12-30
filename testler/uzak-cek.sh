@@ -425,6 +425,10 @@ touch "$KOK/ekran-karanlik"; Y="$(wolzil "{$KIM,\"zaman\":$(date +%s)000}")"; di
 dogrula "ekranın karartılmış olduğu panele bildirilir (2.23.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.karanlik)" = true ]'
 Y="$(istekzil "{$KIM,\"is\":\"saglik\"}")"; dinle
 dogrula "sağlık: ölçüm panele döner (2.21.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" istek)" = tamam ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.cekirdek)" -ge 1 ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.prog)" ]'
+mkdir -p "$KOK/home/ogretmen/Masaüstü" "$KOK/var/log/tahta-saglik"; bash "$KURULU" --servis-esitle >/dev/null 2>&1; bash "$KURULU" --esitle >/dev/null 2>&1; bash "$KURULU" --cek >/dev/null 2>&1
+dogrula "\"Tahta takıldı\" simgesi masaüstüne konur, çalıştırılabilir (2.25.0)" '[ -x "$KOK/home/ogretmen/Masaüstü/tahta-takildi.desktop" ] && grep -q "^Exec=/usr/bin/python3 /usr/local/lib/tahta-ayar/tahta-takildi$" "$KOK/home/ogretmen/Masaüstü/tahta-takildi.desktop" && python3 -m py_compile "$KOK/usr/local/lib/tahta-ayar/tahta-takildi"'
+echo "{\"z\":$(date +%s),\"bekleyen\":12}" > "$KOK/var/log/tahta-saglik/pardus.json"; Y="$(wolzil "{$KIM,\"zaman\":$(date +%s)000}")"; dinle
+dogrula "bekleyen Pardus sayısı panele bildirilir (2.25.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.pardus)" = 12 ]'
 dogrula "sağlık servisi ve aracı kurulu" '[ -x "$KOK/usr/local/lib/tahta-ayar/tahta-saglik" ] && [ -f "$KOK/etc/systemd/system/tahta-ayar-saglik.service" ]'
 
 echo "== Panelden kilit kurma (2.11.0) =="
