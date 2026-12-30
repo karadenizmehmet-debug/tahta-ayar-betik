@@ -427,9 +427,10 @@ Y="$(istekzil "{$KIM,\"is\":\"saglik\"}")"; dinle
 dogrula "sağlık: ölçüm panele döner (2.21.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" istek)" = tamam ] && [ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.cekirdek)" -ge 1 ] && [ -n "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" durum.prog)" ]'
 mkdir -p "$KOK/home/ogretmen/Masaüstü" "$KOK/var/log/tahta-saglik"; bash "$KURULU" --servis-esitle >/dev/null 2>&1; bash "$KURULU" --esitle >/dev/null 2>&1; bash "$KURULU" --cek >/dev/null 2>&1
 dogrula "\"Tahta takıldı\" simgesi masaüstüne konur, çalıştırılabilir (2.25.0)" '[ -x "$KOK/home/ogretmen/Masaüstü/tahta-takildi.desktop" ] && grep -q "^Exec=/usr/bin/python3 /usr/local/lib/tahta-ayar/tahta-takildi$" "$KOK/home/ogretmen/Masaüstü/tahta-takildi.desktop" && python3 -m py_compile "$KOK/usr/local/lib/tahta-ayar/tahta-takildi"'
-echo "{\"z\":$(date +%s),\"bekleyen\":12}" > "$KOK/var/log/tahta-saglik/pardus.json"; echo "{\"z\":$(date +%s),\"cpu\":40,\"bellek\":95}" > "$KOK/var/log/tahta-saglik/bildirim.json"; Y="$(wolzil "{$KIM,\"zaman\":$(date +%s)000}")"; dinle
+echo "{\"z\":$(date +%s),\"bekleyen\":12}" > "$KOK/var/log/tahta-saglik/pardus.json"; echo "{\"z\":$(date +%s),\"cpu\":40,\"bellek\":95}" > "$KOK/var/log/tahta-saglik/bildirim.json"; echo "{\"l\":[5,$(date +%s)]}" > "$KOK/var/log/tahta-saglik/ani.json"; Y="$(wolzil "{$KIM,\"zaman\":$(date +%s)000}")"; dinle
 dogrula "bekleyen Pardus sayısı panele bildirilir (2.25.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.pardus)" = 12 ]'
 dogrula "Tahta takıldı bildirimi panele gider (2.26.0)" '[ "$(alan "$KOK/fs/yanit_tahta-ayar-yanit_$Y" is.takildi.bellek)" = 95 ]'
+dogrula "düzgün kapanmama zamanları panele gider, eskisi gitmez (2.27.0)" '[ "$(python3 -c "import json,sys;print(len(json.load(open(sys.argv[1]))[\"is\"][\"ani\"]))" "$KOK/fs/yanit_tahta-ayar-yanit_$Y")" = 1 ]'
 dogrula "sağlık servisi ve aracı kurulu" '[ -x "$KOK/usr/local/lib/tahta-ayar/tahta-saglik" ] && [ -f "$KOK/etc/systemd/system/tahta-ayar-saglik.service" ]'
 
 echo "== Panelden kilit kurma (2.11.0) =="

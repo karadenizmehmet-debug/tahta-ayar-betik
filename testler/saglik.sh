@@ -48,6 +48,19 @@ dogrula("fişten çekilme ve o andaki bellek dolması kalır", t.turler() == ["a
 t = Tahta(); t.ac(); t.kapat(); t.boot("a2"); t.ac(); t.kapat(); dogrula("düzgün kapanış olay değildir", t.turler() == [])
 t = Tahta(uptime=300); t.ac(); t.kapat(); t.ac(); t.kapat(); t.boot("a2"); t.ac(); t.sur(0.5); t.kapat(signal.SIGKILL); t.boot("a3"); t.ac(); a = t.rapor()["acilislar"]; t.kapat()
 dogrula("açılış ve kapanışlar: servis yenilenmesi ayrı açılış değil, sonuncu açık", len(a) == 3 and a[0]["kap"] is None and a[1]["duzgun"] is False and a[2]["duzgun"] is True and abs(a[2]["kap"] - a[2]["ac"] - 300) < 5)
+print("== Donma nedeni (2.27.0) ==")
+def dondur(gunluk=None, mem=97, bekle=0.8):
+    t = Tahta(); t.ac(); t.mem(mem); t.sur(bekle); t.kapat(signal.SIGKILL); t.mem(40); t.boot("a2")
+    if gunluk is not None: os.makedirs(t.kok + "/komut", exist_ok=True); open(t.kok + "/komut/journalctl", "w").write(gunluk)
+    t.ac(); t.sur(0.3); t.kapat(); return t, t.rapor()
+S0 = "1798700000.1 t kernel: %s\n"
+t, r = dondur("1798690000.0 t kernel: i915 GPU HANG: ecode 9\n" + S0 % "watchdog: BUG: soft lockup - CPU#1 stuck for 22s!" + "1798700005.2 t systemd-logind[700]: Power key pressed short.\n")
+o = [x for x in r["olaylar"] if x["tur"] == "ani"]
+dogrula("tek kayıtta son ölçüm, program ve neden; 10 dakikadan eski hata sayılmaz", len(o) == 1 and o[0]["olcu"]["bellek"] == 97 and o[0]["prog"][0]["ad"] == "Chrome" and o[0]["neden"] == ["kilitlenme", "guc"])
+dogrula("kapanış saati son ölçümden, sonraki açılış bozulmaz", len(r["acilislar"]) == 2 and r["acilislar"][1]["duzgun"] is False and r["acilislar"][1]["kap"] >= o[0]["bas"] and r["acilislar"][0]["kap"] is None)
+a = json.load(open(t.kok + "/var/log/tahta-saglik/ani.json"))["l"]; dogrula("düzgün kapanmama zamanları panel için yazılır", a == [o[0]["bas"]])
+t, r = dondur(None, 40, 1.0); o = [x for x in r["olaylar"] if x["tur"] == "ani"]; dogrula("neden bulunmazsa alan yok, son ölçüm yine var", "neden" not in o[0] and o[0]["olcu"]["bellek"] == 40)
+t = Tahta(); t.ac(); t.sur(1); t.kapat(signal.SIGKILL); open(t.kok + "/var/log/tahta-saglik/son.json", "w").write('{"b":"a1"'); t.boot("a2"); t.ac(); t.kapat(); dogrula("yarım kalan son ölçüm dosyası bozmaz", t.turler() == ["ani"])
 print("== Python adları ==")
 t = Tahta()
 for i, c in enumerate(["/usr/local/lib/tahta-ayar/tahta-saglik\0izle", "/usr/share/pardus/pardus-ornek/src/Main.py", "-c\0gizli", "/home/ogretmen/odev-ali.py"]):

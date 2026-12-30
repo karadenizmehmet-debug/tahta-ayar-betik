@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.26.0"
+SURUM="2.27.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2541,6 +2541,41 @@ def eskiyi_sil():
     except OSError:
         pass
 
+# ---- 2.27.0: tahta bir anda donup kapatılırsa son durumu ve bilinen nedeni kalsın ----
+def dosya_yaz(ad, v):
+    try:
+        os.makedirs(DIZIN, exist_ok=True)
+        with open(DIZIN + "/" + ad + ".yeni", "w", encoding="utf-8") as f:
+            json.dump(v, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(DIZIN + "/" + ad + ".yeni", DIZIN + "/" + ad)
+    except OSError:
+        pass
+def son_durum(b):
+    # Önceki açılıştan kalan son ölçümler; başka açılışınsa ya da dosya yarım kaldıysa None
+    try:
+        v = json.loads(oku(DIZIN + "/son.json") or "{}")
+        o = [x for x in v["o"] if len(x) == 4] if v["b"] == b else []
+        return {"z": int(v["z"]), "prog": v["prog"][:4], "olcu": {"cpu": max(x[0] for x in o), "bellek": max(x[1] for x in o), "disk": max(x[2] for x in o), "isi": max((x[3] or 0) for x in o) or None}} if o else None
+    except (ValueError, KeyError, TypeError):
+        return None
+NEDENLER = (("ekranKarti", r"GPU HANG|\*ERROR\*.*(?:hang|timed out)"), ("disk", r"I/O error|Medium Error|failed command|EXT4-fs error|ata\d+(?:\.\d+)?: (?:hard resetting link|exception Emask)"),
+            ("kilitlenme", r"soft lockup|hard LOCKUP|rcu.*detected.*stall|blocked for more than \d+ seconds"), ("cekirdek", r"Kernel panic|\bOops\b|BUG: (?!soft lockup)|general protection fault"),
+            ("donanim", r"\[Hardware Error\]"), ("isi", r"critical temperature|temperature above threshold"), ("bellek", r"Out of memory|oom-kill"), ("guc", r"[Pp]ower key pressed"))
+def donma_nedeni(b):
+    # Önceki açılışın çekirdek ve güç düğmesi kaydı; yalnız kapanmadan önceki son 10 dakika
+    if not re.fullmatch(r"[0-9a-f-]{32,36}", b or "") and not KOK:
+        return []
+    k = "_BOOT_ID=" + (b or "").replace("-", "")
+    l = re.findall(r"^(\d+)(?:\.\d+)? (.*)$", komut(["journalctl", k, "_TRANSPORT=kernel", "+", k, "SYSLOG_IDENTIFIER=systemd-logind", "-n", "600", "-q", "--no-pager", "-o", "short-unix"], 20), re.M)
+    if not l:
+        return []
+    son = "\n".join(m for z, m in l if int(z) >= int(l[-1][0]) - 600)
+    return [ad for ad, desen in NEDENLER if re.search(desen, son)]
+def ani_listesi():
+    # Panelin üstündeki "sık düzgün kapanmıyor" uyarısı için son 7 günün zamanları
+    s = time.time() - GUN * 86400
+    dosya_yaz("ani.json", {"l": sorted({k["bas"] for k in kayitlar() if k.get("tur") == "ani" and isinstance(k.get("bas"), int) and k["bas"] > s})[-10:]})
+
 def izle():
     aralik = float(os.environ.get("TAHTA_TEST_ARALIK", "15"))
     ozet_tur = int(os.environ.get("TAHTA_TEST_OZET", "20"))
@@ -2551,8 +2586,19 @@ def izle():
     # Son kayıt "kapanis" değilse ve o günden beri tahta yeniden açıldıysa: fişten çekilmiş ya da donup kapatılmıştır
     onceki = [k for k in son if k.get("k") == "basladi"]
     if onceki and son[-1].get("k") != "kapanis" and onceki[-1].get("b") != acilis_no:
-        yaz({"z": int(time.time()), "k": "olay", "tur": "ani", "bas": son[-1]["z"], "son": son[-1]["z"]})
+        eski_b = onceki[-1].get("b")
+        sd = son_durum(eski_b) or {}
+        ani_z = max(son[-1]["z"], sd.get("z", 0))
+        ani = {"z": int(time.time()), "k": "olay", "tur": "ani", "bas": ani_z, "son": ani_z, **{a: sd[a] for a in ("prog", "olcu") if a in sd}}
+        yaz(ani)
+        def neden_bak():
+            time.sleep(0 if KOK else 60)   # açılışı yormasın
+            n = donma_nedeni(eski_b)
+            if n:
+                yaz({**ani, "z": int(time.time()), "neden": n})   # aynı olay, nedeniyle
+        threading.Thread(target=neden_bak, daemon=True).start()
     yaz({"z": int(time.time()), "k": "basladi", "b": acilis_no, "u": int(acilis_sn())})
+    ani_listesi()
     istek_hazirla()
     son_istek, son_bildirim, halka = istek_zamani(), 0, collections.deque(maxlen=max(1, round(300 / aralik)) if aralik >= 1 else 20)
     def bildirimi_yaz(simdi_cpu):
@@ -2580,7 +2626,7 @@ def izle():
         yaz({**acik[t], "acik": 1})   # tahta donup kapatılırsa da kalsın
     def bitir(t):
         o = acik.pop(t); o["z"] = int(time.time()); yaz(o)
-    sur, sur_z, i0, oom0 = surecler(), time.monotonic(), islemci(), oom()
+    sur, sur_z, i0, oom0, son_prog = surecler(), time.monotonic(), islemci(), oom(), []
     t0, birikim, tur = time.monotonic(), [], 0
     while True:
         bitis = time.monotonic() + aralik
@@ -2627,7 +2673,10 @@ def izle():
                  "d": max(x[2] for x in birikim), "s": max((x[3] or 0) for x in birikim) or None})
             birikim = []; eskiyi_sil()
         if tur % 4 == 0:   # program yükü son bir dakikaya göre
-            sur, sur_z = surecler(), time.monotonic()
+            yeni = surecler()
+            son_prog = en_cok(sur, yeni, time.monotonic() - sur_z)[:4]; sur, sur_z = yeni, time.monotonic()
+        if tur % 4 == 0 or b["yuzde"] >= 80 or cpu >= 85 or (s or 0) >= 80:   # dakikada bir, tahta zorlanıyorsa her ölçümde
+            dosya_yaz("son.json", {"b": acilis_no, "z": z, "o": list(halka)[-4:], "prog": son_prog})
         i0, t0 = i1, time.monotonic()
         if azami_tur and tur >= azami_tur:
             dur()
@@ -2652,7 +2701,7 @@ def olaylar(l, simdi):
     for k in l:
         if k.get("k") != "olay" or not isinstance(k.get("bas"), int) or k["bas"] < simdi - GUN * 86400:
             continue
-        o = {a: k[a] for a in ("tur", "bas", "son", "en", "acik", "olcu") if a in k}
+        o = {a: k[a] for a in ("tur", "bas", "son", "en", "acik", "olcu", "neden") if a in k}
         o["prog"] = [{a: p.get(a) for a in ("ad", "mb", "cpu")} for p in k.get("prog", [])[:3] if isinstance(p, dict)]
         d[(k.get("tur"), k["bas"])] = o
     return sorted(d.values(), key=lambda o: -o["bas"])
@@ -2664,6 +2713,9 @@ def acilislar(l, simdi):
             if not d or d[-1]["b"] != k.get("b"):
                 d.append({"b": k.get("b"), "ac": k["z"] - (k.get("u") or 0), "kap": k["z"], "duzgun": False})
         elif k.get("tur") == "ani":   # önceki açılışa aittir, yeni açılışta yazılır
+            if d and isinstance(k.get("bas"), int):
+                x = d[-2] if len(d) > 1 and k["bas"] < d[-1]["ac"] else d[-1]   # neden sonradan eklenince yeni açılış başlamış olur
+                x["kap"] = max(x["kap"], k["bas"])
             continue
         if d:
             d[-1]["kap"] = k["z"]; d[-1]["duzgun"] = k.get("k") == "kapanis"
@@ -4806,6 +4858,12 @@ def son_bildirim():
         return {a: p[a] for a in ("z", "cpu", "bellek")} if all(type(p[a]) is int for a in ("z", "cpu", "bellek")) and time.time() - p["z"] < 3 * 86400 else None
     except (ValueError, KeyError, TypeError):
         return None
+def ani_zamanlar():
+    # Son 7 günde düzgün kapanmadığı zamanlar (2.27.0)
+    try:
+        return [x for x in json.loads(oku(KOK + "/var/log/tahta-saglik/ani.json") or "{}")["l"] if type(x) is int and time.time() - x < 7 * 86400][-10:]
+    except (ValueError, KeyError, TypeError):
+        return []
 def is_durumu():
     try:
         s = json.loads(oku(e["W_SON"]) or "{}")
@@ -4814,7 +4872,7 @@ def is_durumu():
     y = oku(e["W_YUZDE"])
     def sayi_mi(v):
         return v if type(v) is int else None
-    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "pardus": pardus_bekleyen(), "takildi": son_bildirim(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
+    return {"suruyor": e["W_MESGUL"] == "1", "karanlik": ekran_karanlik(), "pardus": pardus_bekleyen(), "takildi": son_bildirim(), "ani": ani_zamanlar(), "yuzde": int(y) if e["W_MESGUL"] == "1" and re.fullmatch(r"\d{1,3}", y) else None,
             "paket": sayi_mi(s.get("paket")), "tahtaPaket": sayi_mi(s.get("tahtaPaket"))}
 yanitla({"is": is_durumu(), "mac": kart[1] if kart else None, "ip": str(ag) if ag else None, "wol": wol, "sayi": sayi, "depo": depo_surum()})
 PY
