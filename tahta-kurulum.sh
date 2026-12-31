@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.30.0"
+SURUM="2.30.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -5091,7 +5091,7 @@ PY
 if [ "$MOD" = "uzak-iste" ]; then
   if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: uzaktan ekran kilit uygulamasındadır."; exit 0; fi
   [ -f "$KOK$UZAK_AYAR" ] || exit 0
-  U_AYAR="$KOK$UZAK_AYAR" U_DIZIN="$KOK$UZAK_EKRAN" U_DEPO="$KOK$KILIT_DEPO" U_KUTU="$KOK$UZAK_KUTU" U_RUN="$KOK/run/tahta-ayar" U_KOK="$KOK" U_KURULU="$KURULU_YOL" U_BEN="$0" \
+  U_AYAR="$KOK$UZAK_AYAR" U_DIZIN="$KOK$UZAK_EKRAN" U_DEPO="$KOK$KILIT_DEPO" U_KUTU="$KOK$UZAK_KUTU" U_RUN="$KOK/run/tahta-ayar" U_KOK="$KOK" U_KURULU="$KURULU_YOL" U_BEN="$0" U_KULLANICI="$KULLANICI" \
   U_GORULEN="$KOK$DURUM_DIZIN/uzak-gorulen.json" U_KAYIT="$KOK$KAYIT_DOSYA" U_ZIL="${TAHTA_TEST_ZIL:-$ZIL_KOK_VARSAYILAN}" U_ZARF="$(head -c 8192)" python3 - <<'PY'
 import base64, json, os, re, subprocess, sys, tempfile, time
 e = os.environ
@@ -5232,7 +5232,17 @@ def oturum():
     r = {a: ort[a] for a in ORTAM if ort.get(a) and "\n" not in ort[a]}
     r.setdefault("XAUTHORITY", os.path.join(kul.pw_dir, ".Xauthority")); r.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
     return {"kullanici": kul.pw_name, "ortam": {**r, "HOME": kul.pw_dir, "USER": kul.pw_name, "LOGNAME": kul.pw_name, "SHELL": kul.pw_shell or "/bin/bash"}}
-o = oturum()
+# Arka masaüstü açık oturum istemez (2.30.1): tahta giriş ekranındayken öğretmen hesabıyla açılır, giriş ekranı değişmez.
+def oturumsuz():
+    import pwd
+    try:
+        kul = pwd.getpwnam(e["U_KULLANICI"])
+    except KeyError:
+        return None
+    dil = re.search(r'^LANG="?([A-Za-z0-9_.@-]+)', oku("/etc/default/locale"), re.M)
+    return {"kullanici": kul.pw_name, "ortam": {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": dil.group(1) if dil else "C.UTF-8", "XDG_CURRENT_DESKTOP": "X-Cinnamon",
+            "HOME": kul.pw_dir, "USER": kul.pw_name, "LOGNAME": kul.pw_name, "SHELL": kul.pw_shell or "/bin/bash"}}
+o = oturum() or (oturumsuz() if kip == "arka" else None)
 if not o:
     yanitla({"uzak": "oturum-yok"})
 yaz(e["U_RUN"] + "/uzak-oturum.json", json.dumps({**o, "betik": kod + "/uzak/uzak.py", "basla": basla}))

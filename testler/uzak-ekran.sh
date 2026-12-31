@@ -59,5 +59,7 @@ iste ekran "{\"acik\":\"$(head -c 32 /dev/urandom | base64)\"}"; dogrula "başka
 iste ekran "{\"acik\":\"$A\"}"; O="$KOK/run/tahta-ayar/uzak-oturum.json"
 dogrula "oturum: ogretmen, ekranı ve uzak.py; dosya yalnız root'a açık" '[ "$(al uzak)" = tamam ] && [ "$(stat -c %U:%a "$O")" = root:600 ] && python3 -c "import json,sys; o=json.load(open(sys.argv[1])); b=json.loads(o[\"basla\"]); assert o[\"kullanici\"]==\"ogretmen\" and o[\"ortam\"][\"DISPLAY\"]==\":77\" and b[\"kip\"]==\"ekran\" and b[\"t\"]==\"basla\" and b[\"arkaKok\"] is None" "$O"'
 pkill -u ogretmen -x sleep; sleep 0.5; iste ekran "{\"acik\":\"$A\"}"; dogrula "oturum açık değilse söyler" '[ "$(al uzak)" = oturum-yok ]'
+mkdir -p "$KOK/var/lib/tahta-ayar-uzak/arka/kok"; touch "$KOK/var/lib/tahta-ayar-uzak/arka/tamam"; rm -f "$O"; iste arka "{\"acik\":\"$A\"}"
+dogrula "arka masaüstü oturum istemez: giriş ekranında ogretmen ile açılır (2.30.1)" '[ "$(al uzak)" = tamam ] && python3 -c "import json,sys; o=json.load(open(sys.argv[1])); assert o[\"kullanici\"]==\"ogretmen\" and \"DISPLAY\" not in o[\"ortam\"] and json.loads(o[\"basla\"])[\"arkaKok\"]" "$O"'
 mkdir -p "$KOK/opt/tahta-kilit"; iste ekran; dogrula "kilit kuruluysa yanıt vermez" '[ -z "$SON" ]'; rm -rf "$KOK/opt"
 echo; echo "Geçti: $GECTI, kaldı: $KALDI"; [ "$KALDI" -eq 0 ]
