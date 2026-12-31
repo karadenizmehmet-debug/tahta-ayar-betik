@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.28.1"
+SURUM="2.29.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2475,9 +2475,15 @@ DUZEN_DOSYA="$DURUM_DIZIN/masaustu-duzeni.json"
 # 2.16.0: panelin genel ayarı. kilitli (dosya yoksa da): açılışta geri yüklenir, simge sürüklenemez. sabit: sürüklenir, açılışta
 # geri döner. pasif: düzene dokunulmaz (kayıt silinmez).
 DUZEN_MODU="$DURUM_DIZIN/duzen-modu"
+# 2.29.0: kurulum penceresinde seçilen mod ("<mod> <zaman ms>"). Panel bunu bu tahtanın kendi ayarı olarak alana kadar durur.
+DUZEN_SECIM="$DURUM_DIZIN/duzen-secim"
 DUZEN_KILIT_DIZIN="/usr/local/lib/tahta-ayar/kilit"
 DUZEN_ARAC="/usr/local/lib/tahta-ayar/tahta-duzen"
 DUZEN_KANCA="/etc/X11/Xsession.d/80tahta-duzen"
+# 2.29.0: masaüstündeki "Öğretmen Dosyaları" ve "Gelen" klasörlerinin simgeleri (düzenin modundan bağımsız)
+SIMGE_DIZIN="/usr/local/share/tahta-ayar/simgeler"
+SIMGE_ARAC="/usr/local/lib/tahta-ayar/klasor-simgesi"
+SIMGE_KANCA="/etc/X11/Xsession.d/81tahta-klasor-simgesi"
 # Tek başına kurulumda otomatik giriş seçildiyse işaret kalır: kilit kaldırılınca geri açılır
 OTO_GIRIS_ISARET="$DURUM_DIZIN/oto-giris"
 # Yönetilen mod: kilit uygulaması kurulu
@@ -3774,8 +3780,71 @@ exec /usr/bin/nemo-desktop "\$@"
 EOF
   chmod 644 "$d/simge-kilidi.so"; chmod 755 "$d/nemo-desktop" "$d"
 }
-# Kayıtlı düzen varsa geri yükleyici ve oturum kancası bu sürüme geçer (2.16.0; betik yenilenince çağrılır)
-duzen_tazele() { if [ -f "$KOK$DUZEN_DOSYA" ]; then duzen_arac_yaz; fi; return 0; }
+# Klasör simgeleri (2.29.0). Simge, klasörün masaüstü bilgisine (metadata::custom-icon) yazılır; klasörün içi değişmez.
+# Öğretmenin kendi seçtiği simgeye dokunulmaz. Araç ogretmen olarak çalışır: oturum açılırken, betik yenilenince ve
+# kilit uygulaması "Gelen" klasörünü oluşturunca.
+klasor_simge_yaz() {
+  mkdir -p "$KOK$SIMGE_DIZIN" "$(dirname "$KOK$SIMGE_ARAC")" "$(dirname "$KOK$SIMGE_KANCA")"
+  cat > "$KOK$SIMGE_DIZIN/gelen.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96"><path d="M8 22a6 6 0 0 1 6-6h22a6 6 0 0 1 4.6 2.1L46 25h36a6 6 0 0 1 6 6v44a7 7 0 0 1-7 7H15a7 7 0 0 1-7-7z" fill="#1660b8"/><path d="M8 38a6 6 0 0 1 6-6h68a6 6 0 0 1 6 6v37a7 7 0 0 1-7 7H15a7 7 0 0 1-7-7z" fill="#3b8eea"/><path d="M48 38v22M37.5 50.500 48 61l10.500-10.500M31 63v4a5 5 0 0 0 5 5h24a5 5 0 0 0 5-5v-4" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+SVG
+  cat > "$KOK$SIMGE_DIZIN/ogretmen-dosyalari.svg" <<'SVG'
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96"><path d="M8 22a6 6 0 0 1 6-6h22a6 6 0 0 1 4.6 2.1L46 25h36a6 6 0 0 1 6 6v44a7 7 0 0 1-7 7H15a7 7 0 0 1-7-7z" fill="#b85c00"/><path d="M8 38a6 6 0 0 1 6-6h68a6 6 0 0 1 6 6v37a7 7 0 0 1-7 7H15a7 7 0 0 1-7-7z" fill="#f59a23"/><path d="M48 39 22 51l26 12 26-12z" fill="#fff"/><path d="M33 59.500V68c0 3.500 6.700 7 15 7s15-3.500 15-7v-8.500L48 66.500z" fill="#fff"/><path d="M70 53v13" stroke="#fff" stroke-width="4" stroke-linecap="round"/><circle cx="70" cy="68" r="3.500" fill="#fff"/></svg>
+SVG
+  cat > "$KOK$SIMGE_ARAC.yeni" <<EOF
+#!/bin/sh
+# Tahta Ayar: "Öğretmen Dosyaları" ve "Gelen" klasörlerine simge verir. Yalnız masaüstü bilgisi yazılır.
+S="file://$SIMGE_DIZIN"
+D="\$(xdg-user-dir DESKTOP 2>/dev/null)"
+if [ ! -d "\$D" ] || [ "\$D" = "\$HOME" ] || [ "\$D" = "\$HOME/" ]; then
+  D="\$HOME/Masaüstü"; [ -d "\$D" ] || D="\$HOME/Desktop"
+fi
+ver() {
+  [ -d "\$D/\$1" ] && [ ! -L "\$D/\$1" ] || return 0
+  case "\$(gio info -n -a metadata::custom-icon "\$D/\$1" 2>/dev/null)" in
+    *"\$S/\$2"*) return 0 ;;
+    *metadata::custom-icon:*"\$S/"*) ;;
+    *metadata::custom-icon:*) return 0 ;;
+  esac
+  # touch: açık masaüstü simgeyi hemen yeniler
+  gio set -n "\$D/\$1" metadata::custom-icon "\$S/\$2" 2>/dev/null && touch -c "\$D/\$1"
+}
+ver "$KLASOR_ADI" ogretmen-dosyalari.svg
+ver "Gelen" gelen.svg
+exit 0
+EOF
+  chmod 755 "$KOK$SIMGE_ARAC.yeni" && mv -f "$KOK$SIMGE_ARAC.yeni" "$KOK$SIMGE_ARAC"
+  # Xsession "set -e" ile okur: hata ya da takılma oturumu engellememeli
+  cat > "$KOK$SIMGE_KANCA" <<EOF
+# Tahta Ayar: masaüstündeki klasörlerin simgeleri
+if [ "\$(id -un)" = "$KULLANICI" ] && [ -x "$SIMGE_ARAC" ]; then
+  if [ -n "\${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    timeout -k 2 5 "$SIMGE_ARAC" || true
+  else
+    GVFS_DISABLE_FUSE=1 timeout -k 2 5 dbus-run-session -- "$SIMGE_ARAC" 2>/dev/null || true
+  fi
+fi
+EOF
+  chmod 755 "$KOK$SIMGE_DIZIN"; chmod 644 "$KOK$SIMGE_KANCA" "$KOK$SIMGE_DIZIN"/*.svg
+}
+# Açık oturumda simgeyi hemen verir; oturum yoksa bir sonraki açılışta kanca verir
+klasor_simge_ver() {
+  local u ev
+  [ -z "$KOK" ] && [ "$(id -u)" -eq 0 ] && [ -x "$SIMGE_ARAC" ] || return 0
+  u="$(id -u "$KULLANICI" 2>/dev/null)" && [ -S "/run/user/$u/bus" ] || return 0
+  ev="$(getent passwd "$KULLANICI" | cut -d: -f6)"
+  (cd / && timeout -k 2 10 runuser -u "$KULLANICI" -- env -i "HOME=$ev" "USER=$KULLANICI" "LOGNAME=$KULLANICI" "PATH=/usr/bin:/bin" \
+    "LANG=${LANG:-C.UTF-8}" "XDG_RUNTIME_DIR=/run/user/$u" "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus" "$SIMGE_ARAC") >/dev/null 2>&1
+  return 0
+}
+klasor_simge_kaldir() {
+  rm -f "$KOK$SIMGE_KANCA" "$KOK$SIMGE_ARAC" "$KOK$SIMGE_DIZIN/gelen.svg" "$KOK$SIMGE_DIZIN/ogretmen-dosyalari.svg"
+  rmdir "$KOK$SIMGE_DIZIN" "$(dirname "$KOK$SIMGE_DIZIN")" "$(dirname "$KOK$SIMGE_ARAC")" 2>/dev/null
+  return 0
+}
+# Kayıtlı düzen varsa geri yükleyici ve oturum kancası bu sürüme geçer (2.16.0; betik yenilenince çağrılır).
+# 2.29.0: klasör simgeleri de buradan yenilenir.
+duzen_tazele() { if [ -f "$KOK$DUZEN_DOSYA" ]; then duzen_arac_yaz; fi; klasor_simge_yaz; klasor_simge_ver; return 0; }
 duzen_arac_yaz() {
   mkdir -p "$(dirname "$KOK$DUZEN_ARAC")" "$(dirname "$KOK$DUZEN_KANCA")"
   duzen_kod > "$KOK$DUZEN_ARAC.yeni"
@@ -3916,7 +3985,7 @@ if [ "$MOD" = "cek" ]; then
     ONCEKI_BETIK="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
   C_AYAR="$KOK$UZAK_AYAR" C_SURUM_DOSYA="$KOK$UZAK_SURUM" C_TAHTA_SURUM_DOSYA="$KOK$UZAK_TAHTA_SURUM" C_SON="$KOK$SON_CEK" C_PANEL_AD="$KOK$PANEL_AD" C_KAYIT="$KOK$KAYIT_DOSYA" \
   C_ADRES="$FIRESTORE_ADRES" C_ANAHTAR="$FIRESTORE_ANAHTAR" C_SURUM="$SURUM" C_KURULU="$KOK$KURULU_YOL" \
-  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_YARIM="$KOK$UZAK_YARIM" C_DUZEN="$KOK$DUZEN_DOSYA" C_DUZEN_MODU="$KOK$DUZEN_MODU" C_KOK="$KOK" python3 - <<'PY'
+  C_PANEL_ADIMLARI="$PANEL_ADIMLARI" C_BEKLE="${TAHTA_TEST_BEKLE:-15}" C_ZIL="$CEK_ZIL" C_SISTEM_BEKLEYEN="$KOK$SISTEM_BEKLEYEN" C_YENI="$KOK$UZAK_YENI" C_YARIM="$KOK$UZAK_YARIM" C_DUZEN="$KOK$DUZEN_DOSYA" C_DUZEN_MODU="$KOK$DUZEN_MODU" C_DUZEN_SECIM="$KOK$DUZEN_SECIM" C_KOK="$KOK" python3 - <<'PY'
 import base64, hashlib, json, os, re, socket, subprocess, sys, tempfile, threading, time, urllib.request, urllib.error
 e = os.environ
 KAYIT = e["C_KAYIT"]
@@ -4053,6 +4122,13 @@ def duzen_modu_yaz(mod):
     if mod in ("kilitli", "sabit", "pasif") and mod != duzen_modu():
         yaz(e["C_DUZEN_MODU"], mod + "\n")
         gunluk("[OK] Masaüstü düzeni ayarı panelden: %s." % mod)
+# Kurulumda seçilen mod (2.29.0): (mod, zaman) ya da None. Panelden bu seçimden sonra ayar gelince silinir.
+def duzen_secimi():
+    try:
+        m, z = open(e["C_DUZEN_SECIM"]).read().split()
+        return (m, int(z)) if m in ("kilitli", "sabit", "pasif") else None
+    except (OSError, ValueError):
+        return None
 def ad_isle(belge):
     try:
         zarf = json.loads(((belge.get("fields") or {}).get("zarf") or {}).get("stringValue") or "null")
@@ -4070,7 +4146,11 @@ def ad_isle(belge):
     if eski.get("okul") == okul and isinstance(eski.get("zaman"), int) and zaman <= eski["zaman"]:
         return
     yaz(e["C_PANEL_AD"], json.dumps({"okul": okul, "ad": ad.strip(), "zaman": zaman}, ensure_ascii=False))
-    duzen_modu_yaz(g.get("duzenModu"))
+    secim = duzen_secimi()
+    if not secim or zaman > secim[1]:
+        duzen_modu_yaz(g.get("duzenModu"))
+        if secim and g.get("duzenModu"):
+            os.remove(e["C_DUZEN_SECIM"])
     if ad.strip() != eski.get("ad"):
         gunluk("[OK] Paneldeki tahta adı: " + ad.strip())
 if ad_belge:
@@ -4083,7 +4163,8 @@ if duzen_belge:
         g = zarf["govde"]
         if not imza_dogru(g, zarf.get("imza", ""), anahtar) or g.get("t") != "betik-duzen" or g.get("okul") != okul:
             raise ValueError("imza ya da okul tutmadı")
-        duzen_modu_yaz(g.get("mod"))
+        if not duzen_secimi():
+            duzen_modu_yaz(g.get("mod"))
         if duzen_modu() != "pasif":
             yeni_duzen = g.get("duzen")
     except (ValueError, KeyError, TypeError, AttributeError) as x:
@@ -4408,6 +4489,11 @@ def tur_(v):
         return {"integerValue": str(v)}
     return {"stringValue": str(v)}
 def gonder(alanlar):
+    # Kurulumda seçilen düzen modu panele özet yazısıyla gider (Firestore kuralı yeni alan kabul etmez). Panel bu yazıyı okur.
+    secim = duzen_secimi()
+    if secim:
+        ad = {"kilitli": "kilitli", "sabit": "taşınabilir", "pasif": "pasif"}[secim[0]]
+        alanlar = {**alanlar, "ozet": ("kurulumda düzen: " + ad + " · " + alanlar["ozet"])[:300]}
     govde = json.dumps({"fields": {k: tur_(v) for k, v in alanlar.items()}}).encode("utf-8")
     istek = urllib.request.Request(e["C_ADRES"] + "/betikDurum/" + okul + "--" + tahta + "?key=" + e["C_ANAHTAR"], data=govde, method="PATCH", headers={"Content-Type": "application/json"})
     urllib.request.urlopen(istek, timeout=20).read()
@@ -5659,10 +5745,11 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     systemctl disable --now tahta-ayar-dinle.service >/dev/null 2>&1
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
     systemctl disable --now tahta-ayar-saglik.service >/dev/null 2>&1
+    klasor_simge_kaldir
     rm -f "$SAGLIK_SERVIS" "$SAGLIK_ARAC" "$TAKILDI_ARAC" "$TAKILDI_UYGULAMA"
     for d in "$(getent passwd "$KULLANICI" | cut -d: -f6)"; do [ -n "$d" ] && rm -f "$d/Masaüstü/tahta-takildi.desktop" "$d/Desktop/tahta-takildi.desktop"; done
     rm -rf "$SAGLIK_KAYIT"; rmdir "$(dirname "$SAGLIK_ARAC")" 2>/dev/null
-    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$DUZEN_MODU" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$UZAK_YARIM" "$KURULUM_YOLU_DOSYA"
+    rm -f "$CEK_SERVIS" "$DINLE_SERVIS" "$UZAK_AYAR" "$UZAK_SURUM" "$UZAK_TAHTA_SURUM" "$SON_CEK" "$PANEL_AD" "$DUZEN_MODU" "$DUZEN_SECIM" "$SISTEM_BEKLEYEN" "$UZAK_YENI" "$UZAK_YARIM" "$KURULUM_YOLU_DOSYA"
     rm -rf "$KOK$KILIT_DEPO"
     rm -rf /run/tahta-ayar
     systemctl daemon-reload
@@ -5745,6 +5832,15 @@ fi
 echo "== Tahta Ayar $SURUM · © 2026-2027 Mehmet Karadeniz =="
 eski_kurulum_tasi
 duzen_tazele
+# 2.29.0: kurulum penceresinde seçilen masaüstü düzeni modu (yalnız bu tahta için)
+case "${TAHTA_DUZEN_SECIM:-}" in
+  kilitli|sabit|pasif)
+    mkdir -p "$KOK$DURUM_DIZIN"
+    printf '%s\n' "$TAHTA_DUZEN_SECIM" > "$KOK$DUZEN_MODU"
+    printf '%s %s\n' "$TAHTA_DUZEN_SECIM" "$(date +%s%3N)" > "$KOK$DUZEN_SECIM"
+    chmod 644 "$KOK$DUZEN_MODU" "$KOK$DUZEN_SECIM"
+    echo "[OK] Masaüstü düzeni bu tahtada: $TAHTA_DUZEN_SECIM" ;;
+esac
 # Panelden gelen yer imleri kurulu araca kaydedilir: sonraki "Ayarları uygula" da bunları kullanır
 if [ "$MOD" = "yer-imleri" ] && [ -f "$KURULU_YOL" ]; then
   if blok_yaz "$KURULU_YOL" LISTELER "$(liste_blogu)" && bash -n "$KURULU_YOL"; then
@@ -6019,6 +6115,7 @@ elif getent passwd "$KULLANICI" >/dev/null; then
     [ -n "$brans" ] && [ "$brans" != "." ] && [ "$brans" != ".." ] && mkdir -p "$HEDEF/$brans"
   done <<< "$BRANSLAR"
   chown -R "$KULLANICI": "$MASAUSTU"
+  klasor_simge_ver
   echo "[OK] Klasörler oluşturuldu: $HEDEF"
 else
   echo "[UYARI] $KULLANICI kullanıcısı yok, masaüstü klasörü oluşturulmadı."

@@ -521,6 +521,15 @@ rm -f "$MODU"; echo '{}' > "$SONUY"; : > "$YENI"; rm -f "$KOK/fs/ad-paket.json";
 dogrula "pasifken yeni katılan tahtaya düzen kurulmaz" '[ "$(cat "$MODU")" = pasif ] && [ -z "$(alan "$SONUY" islem)" ]'
 modlu kilitli $((T0+1)); bash "$KURULU" --cek >/dev/null; dogrula "yeniden kilitli" '[ "$(cat "$MODU")" = kilitli ]'
 
+echo "== Kurulumda seçilen düzen modu (2.29.0) =="
+SECIM="$KOK/var/lib/tahta-kurulum/duzen-secim"
+sec() { echo "$1" > "$MODU"; echo "$1 $2" > "$SECIM"; }
+T1=$((T0+1000)); modlu kilitli $((T0+2)); sec pasif $T1; echo '{}' > "$SONUY"; rm -f "$D"; : > "$YENI"; bash "$KURULU" --cek >/dev/null
+dogrula "seçim eski panel ayarıyla ezilmez, panele bildirilir" '[ "$(cat "$MODU")" = pasif ] && [ -f "$SECIM" ] && oz "$D" ozet | grep -q "^kurulumda düzen: pasif · " && [ -z "$(alan "$SONUY" islem)" ]'
+modlu sabit $((T1+1)); rm -f "$D"; : > "$YENI"; bash "$KURULU" --cek >/dev/null
+dogrula "panelin sonraki ayarı geçerli olur, seçim biter" '[ "$(cat "$MODU")" = sabit ] && [ ! -e "$SECIM" ] && ! oz "$D" ozet | grep -q "kurulumda düzen"'
+modlu kilitli $((T1+2)); bash "$KURULU" --cek >/dev/null
+
 echo "== Masaüstü düzeni paketi (2.13.0) =="
 rm -f "$D"; paket '{"okul":"nimetullah","surum":900,"adimlar":[],"duzen":{"v":1,"ekran":null,"simgeler":[{"ad":"eba.desktop","yer":"91,17"}],"sabit":{},"gorunur":{"home":true}}}'
 bash "$KURULU" --cek >/dev/null

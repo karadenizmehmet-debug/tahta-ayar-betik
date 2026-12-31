@@ -15,6 +15,11 @@ Pencere Kilit-Pano Kurulum ile aynı görünümde: solda menü (Kurulum, Listele
 
 Pencerede tahtanın **paneldeki adı** görünür. Kilitli tahtada `/etc/tahta-kilit/ayar.json`, kilitsizde `/var/lib/tahta-kurulum/panel-ad.json` okunur. Kilitsiz tahtaya adı panel (v2.30) ayrı imzalı belgeyle gönderir: `betikPaket/<okul>--<tahta>--ad`, gövde türü `betik-ad`. `--cek` imzayı, okulu, tahtayı ve zamanı denetler. Bilgisayar adı (hostname) ayrı bir ayardır, panel onu değiştirmez.
 
+## Klasör simgeleri ve kurulumda düzen seçimi (2.29.0)
+
+- Masaüstündeki "Gelen" ve "Öğretmen Dosyaları" klasörleri kendi simgeleriyle görünür. Simge masaüstü bilgisine yazılır, klasörün içi değişmez; öğretmenin seçtiği başka simgeye dokunulmaz. Test: `testler/klasor-simgesi.sh`.
+- `TAHTA_DUZEN_SECIM=kilitli|sabit|pasif` ile kurulunca masaüstü düzeni modu yalnız bu tahta için ayarlanır (`/var/lib/tahta-kurulum/duzen-secim`). Panel bunu tahtanın özel ayarı olarak alır; panelden sonra gelen ayar geçerlidir.
+
 ## Yer imleri iki kutuda (2.28.0)
 
 Listeler sayfasında her site bir satırdır: adı ve adresi ayrı kutuda, araya `|` yazılmaz. Adres `https://` olmadan yazılabilir, kaydederken eklenir. Adı ya da adresi eksik kutu kırmızı olur ve o site kaydedilmez. Betikteki `YER_IMLERI` biçimi (`Ad|Adres`) değişmedi.
