@@ -41,7 +41,11 @@ print(json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else v)' "$1
 echo eski > /usr/local/lib/tahta-ayar/tahta-duzen   # araç eski sürümden kalmış olsa da durum okunur
 S="$(setpriv --reuid=65534 --regid=65534 --clear-groups bash "$BETIK" --durum)"; al "$S" masaustu > /tmp/giden.json; chmod 600 /tmp/giden.json
 dogrula "durum düzeni verir, öğretmen dosyasının adı yok" 'grep -q "\"a.desktop\", \"yer\": \"871,417\"" /tmp/giden.json && ! grep -q yeni.txt /tmp/giden.json'
-bash "$BETIK" --duzen=sil >/dev/null; rm -rf $EV/.config/nemo $EV/.local/share/gvfs-metadata "$D"; ogr mkdir -p "$D/Gelen"; ogr bash -c 'echo not > "$1"' _ "$D/benim.txt"
+dogrula "root değilken şimdiki masaüstü okunmaz" '[ "$(al "$S" masaustu_simdi)" = None ]'
+koy a.desktop 1131,517; S="$(bash "$BETIK" --durum)"; al "$S" masaustu_simdi > /tmp/simdi.json
+dogrula "durum kaydedilmemiş yeni yeri de verir, kayıtlı düzen değişmez (2.31.0)" 'grep -q "\"a.desktop\", \"yer\": \"1131,517\"" /tmp/simdi.json && ! grep -q yeni.txt /tmp/simdi.json && al "$S" masaustu | grep -q "871,417"'
+bash "$BETIK" --duzen=sil >/dev/null; dogrula "hiç kaydedilmemiş tahtada da şimdiki düzen gelir" 'S="$(bash "$BETIK" --durum)"; [ "$(al "$S" masaustu)" = None ] && al "$S" masaustu_simdi | grep -q "1131,517"'
+rm -rf $EV/.config/nemo $EV/.local/share/gvfs-metadata "$D"; ogr mkdir -p "$D"; ogr bash -c 'echo not > "$1"' _ "$D/benim.txt"
 ogr bash -c 'printf "[Desktop Entry]\nType=Application\nName=A2\nExec=baska\n" > "$1"; chmod +x "$1"' _ "$D/a.desktop"
 printf '[Desktop Entry]\nType=Application\nName=b\nExec=true\nIcon=folder\n' > /usr/share/applications/b.desktop   # c kurulu değil
 nemo; C="$(bash "$BETIK" --duzen-al=@/tmp/giden.json)"; echo "    $C"
@@ -49,6 +53,7 @@ dogrula "uyarıyla kuruldu, c atlandı" '[ "$(al "$C" islem)" = masaustu ] && [ 
 oturum >/dev/null; nemo
 dogrula "a yerinde, tahtanın kendi kısayolu değişmedi" '[ "$(yer a.desktop)" = 871,417 ] && grep -q baska "$D/a.desktop"'
 dogrula "b kurulu uygulamadan eklendi" '[ -x "$D/b.desktop" ] && [ "$(yer b.desktop)" = 1001,417 ] && [ "$(stat -c %U "$D/b.desktop")" = ogretmen ]'
+dogrula "Gelen klasörü yoktu, oluştu ve yerinde (2.31.0)" '[ -d "$D/Gelen" ] && [ "$(stat -c %U:%a "$D/Gelen")" = ogretmen:755 ] && [ "$(yer Gelen)" = "$(python3 -c "import json;print(next(x[\"yer\"] for x in json.load(open(\"/tmp/giden.json\"))[\"simgeler\"] if x[\"ad\"]==\"Gelen\"))")" ]'
 dogrula "c yok, öğretmen dosyası duruyor" '[ ! -e "$D/c.desktop" ] && [ "$(cat "$D/benim.txt")" = not ]'
 cp $J /tmp/once.json
 for b in '{"v":1,"simgeler":[{"ad":"../x.desktop","yer":"1,1"}],"sabit":{},"gorunur":{}}' '{"v":1,"simgeler":[{"ad":"gizli.txt","yer":"1,1"}],"sabit":{},"gorunur":{}}' 'bozuk'; do echo "$b" > /tmp/b.json

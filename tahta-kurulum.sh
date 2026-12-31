@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.30.1"
+SURUM="2.31.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -3442,6 +3442,7 @@ duzen_kod() {
 #!/usr/bin/python3
 # Tahta Ayar: masaüstü düzeni (2.12.0). Oturumun sahibi olarak çalışır, root gerekmez.
 #   tahta-duzen oku [--cubuk]     -> şimdiki düzeni JSON olarak yazar
+#   tahta-duzen simdi            -> şimdiki masaüstünün panele giden hâli; kaydetmek gerekmez (2.31.0)
 #   tahta-duzen kur <eski dosya>  -> panelden gelen düzeni (stdin) bu tahtanın kısayollarıyla tamamlayıp yazar (2.13.0)
 #   tahta-duzen uygula <dosya>    -> düzeni geri yükler (oturum açılırken, masaüstü başlamadan önce)
 # Öğretmenin dosyalarını silmez ve değiştirmez. Yalnız simge yerleri, eksik kısayollar ve seçildiyse görev çubuğu.
@@ -3575,6 +3576,10 @@ def ver(kaynak):
             d = json.load(f)
     except (OSError, ValueError):
         return None
+    return panele(d)
+
+
+def panele(d):
     uygun = lambda y: bool(re.fullmatch(r"\d{1,5},\d{1,5}", y or ""))
     e = ekran()
     return {"v": 1, "ekran": "%dx%d" % e if e else None,
@@ -3634,7 +3639,7 @@ def kur(eski):
     print(json.dumps(d, ensure_ascii=False))
 
 
-def oku(cubuk):
+def simdiki(cubuk):
     dizin = masaustu()
     if not dizin:
         sys.exit("masaüstü klasörü bulunamadı")
@@ -3671,7 +3676,7 @@ def oku(cubuk):
                             dosyalar[os.path.join(kok, uid, ad)] = f.read()
         if a:
             d["cubuk"] = {"ayar": a, "dosyalar": dosyalar}
-    print(json.dumps(d, ensure_ascii=False))
+    return d
 
 
 def uygula(kaynak):
@@ -3697,6 +3702,9 @@ def uygula(kaynak):
                     fd = os.open(yol, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755 if s.get("calisir") else 0o644)
                     with os.fdopen(fd, "wb") as f:
                         f.write(base64.b64decode(s["icerik"]))
+                elif ad == "Gelen":
+                    # Kilit bu klasörü ilk dosyada oluşturur; düzende varsa önceden açılır (2.31.0)
+                    os.mkdir(yol, 0o755)
                 else:
                     continue
                 if s.get("guvenilir"):
@@ -3739,7 +3747,9 @@ def uygula(kaynak):
 
 
 if sys.argv[1:2] == ["oku"]:
-    oku("--cubuk" in sys.argv)
+    print(json.dumps(simdiki("--cubuk" in sys.argv), ensure_ascii=False))
+elif sys.argv[1:2] == ["simdi"]:
+    print(json.dumps(panele(simdiki(False)), ensure_ascii=False))
 elif sys.argv[1:2] == ["ver"] and len(sys.argv) == 3:
     print(json.dumps(ver(sys.argv[2]), ensure_ascii=False))
 elif sys.argv[1:2] == ["kur"] and len(sys.argv) == 3:
@@ -3747,7 +3757,7 @@ elif sys.argv[1:2] == ["kur"] and len(sys.argv) == 3:
 elif sys.argv[1:2] == ["uygula"] and len(sys.argv) == 3:
     uygula(sys.argv[2])
 else:
-    sys.exit("kullanım: tahta-duzen oku [--cubuk] | ver <dosya> | kur <eski dosya> | uygula <dosya>")
+    sys.exit("kullanım: tahta-duzen oku [--cubuk] | simdi | ver <dosya> | kur <eski dosya> | uygula <dosya>")
 PY
 }
 
@@ -3882,6 +3892,18 @@ duzen_kaldir() {
   echo "[OK] Masaüstü düzeni sabitlemesi kaldırıldı. Simgeler şimdiki yerinde kalır."
 }
 
+# Masaüstünün o anki düzeni, panele giden hâliyle (2.31.0). Yalnız root sorunca; okunamazsa boş. Hiçbir şey yazılmaz.
+duzen_simdi() {
+  local u ev ortam
+  [ -z "$KOK" ] && [ "$(id -u)" -eq 0 ] && u="$(id -u "$KULLANICI" 2>/dev/null)" || return 0
+  ev="$(getent passwd "$KULLANICI" | cut -d: -f6)"
+  ortam=(env -i "HOME=$ev" "USER=$KULLANICI" "LOGNAME=$KULLANICI" "PATH=/usr/local/bin:/usr/bin:/bin" "LANG=${LANG:-C.UTF-8}")
+  if [ -S "/run/user/$u/bus" ]; then ortam+=("XDG_RUNTIME_DIR=/run/user/$u" "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$u/bus")
+  else ortam+=("GVFS_DISABLE_FUSE=1" dbus-run-session --); fi
+  (cd / && timeout -k 2 8 runuser -u "$KULLANICI" -- "${ortam[@]}" /usr/bin/python3 -c "$(duzen_kod)" simdi 2>/dev/null </dev/null)
+  return 0
+}
+
 # ---------- Durum (salt okunur, JSON) ----------
 if [ "$MOD" = "durum" ]; then
   KURULU_SURUM="$(bash "$KOK$KURULU_YOL" --saglik 2>/dev/null | tail -1)"
@@ -3896,7 +3918,7 @@ if [ "$MOD" = "durum" ]; then
   D_ANASAYFA="$ANASAYFA_VARSAYILAN" D_IMLER="$YER_IMLERI" D_SON="$KOK$SON_UYGULAMA" \
   D_LIGHTDM50="$KOK$LIGHTDM_CONF" D_KILIT="$KOK$KILIT_LIGHTDM" D_ZAMAN="$KOK$GUNCELLE_ZAMAN" D_UYGULA="$KOK$UYGULA_SERVIS" \
   D_KANAL="$KOK$AYAR_DIZIN/kanal" D_MOD="$(yonetilen_mi && echo yonetilen || echo tek-basina)" \
-  D_DUZEN_MODU="$KOK$DUZEN_MODU" D_DUZEN="$([ -f "$KOK$DUZEN_DOSYA" ] && timeout 10 python3 <(duzen_kod) ver "$KOK$DUZEN_DOSYA" 2>/dev/null)" \
+  D_DUZEN_MODU="$KOK$DUZEN_MODU" D_DUZEN_SIMDI="$(duzen_simdi)" D_DUZEN="$([ -f "$KOK$DUZEN_DOSYA" ] && timeout 10 python3 <(duzen_kod) ver "$KOK$DUZEN_DOSYA" 2>/dev/null)" \
   D_YOL="$KOK$KURULUM_YOLU_DOSYA" D_UZAK="$KOK$UZAK_AYAR" D_UZAK_SURUM="$KOK$UZAK_SURUM" D_UZAK_TAHTA_SURUM="$KOK$UZAK_TAHTA_SURUM" D_SON_CEK="$KOK$SON_CEK" python3 - <<'PY'
 import json, os, socket
 e = os.environ
@@ -3926,6 +3948,11 @@ try:
     duzen = json.loads(e["D_DUZEN"] or "null")
 except ValueError:
     duzen = None
+# 2.31.0: masaüstünün o anki hâli; panel düzeni buradan alır
+try:
+    duzen_simdi = json.loads(e["D_DUZEN_SIMDI"] or "null")
+except ValueError:
+    duzen_simdi = None
 print(json.dumps({
     "islem": "durum",
     "sonuc": "tamam",
@@ -3947,6 +3974,7 @@ print(json.dumps({
     "ana_sayfa": e["D_ANASAYFA"],
     "yer_imleri": imler,
     "masaustu": duzen,
+    "masaustu_simdi": duzen_simdi,
     "masaustu_modu": (oku(e["D_DUZEN_MODU"]) or "kilitli").strip(),
     "kanal": (oku(e["D_KANAL"]) or "kararli").strip(),
     "parola_izi": e["D_IZ"] == "1",
@@ -4955,7 +4983,7 @@ if istek:
         try:
             r = subprocess.run(["bash", KOK + e["W_KURULU"], "--durum"], capture_output=True, text=True, timeout=40)
             d = json.loads(r.stdout.strip().splitlines()[-1])
-            d = {k: d.get(k) for k in ("surum", "kurulu_surum", "mod", "kurulum_yolu", "son_uygulama", "ayarlar", "ana_sayfa", "yer_imleri", "masaustu", "masaustu_modu")}
+            d = {k: d.get(k) for k in ("surum", "kurulu_surum", "mod", "kurulum_yolu", "son_uygulama", "ayarlar", "ana_sayfa", "yer_imleri", "masaustu", "masaustu_simdi", "masaustu_modu")}
         except (OSError, subprocess.SubprocessError, ValueError, IndexError, AttributeError):
             d = None
         yanitla({"istek": "tamam" if d else "hata", "durum": d})
