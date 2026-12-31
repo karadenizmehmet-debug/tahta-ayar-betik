@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.28.0"
+SURUM="2.28.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -1866,13 +1866,18 @@ PAROLA_IZ_DIZINLER="/usr/local/bin /usr/local/sbin /home /root /tmp /var/tmp /op
 # Testlerde gerçek sistem yerine sahte bir kök kullanılabilir
 KOK="${TAHTA_TEST_KOK:-}"
 
-# İçinde parola izi olan dosyaları listeler
+# İçinde parola izi olan dosyaları listeler. $1 verilirse en çok o kadar saniye arar; süre dolarsa 3 döner (2.28.1).
+# Ağ klasörleri (gvfs) taranmaz: yanıt vermeyen bir paylaşım taramayı durdurabilir.
 parola_izli_dosyalar() {
-  local d
+  local d kalan sure="${1:-}" bas=$SECONDS durum
   for d in $PAROLA_IZ_DIZINLER; do
     [ -d "$KOK$d" ] || continue
-    find "$KOK$d" -name .cache -prune -o -type f -size -4M -print0 2>/dev/null \
-      | xargs -0 -r grep -lsIE "$PAROLA_IZ_DESEN" 2>/dev/null
+    kalan=0   # timeout 0: sınırsız
+    if [ -n "$sure" ]; then kalan=$((sure - (SECONDS - bas))); [ "$kalan" -gt 0 ] || return 3; fi
+    timeout -k 2 "$kalan" find "$KOK$d" \( -name .cache -o -name .gvfs -o -fstype fuse.gvfsd-fuse \) -prune -o -type f -size -4M -print0 2>/dev/null \
+      | timeout -k 2 "$kalan" xargs -0 -r grep -lsIE "$PAROLA_IZ_DESEN" 2>/dev/null
+    durum=("${PIPESTATUS[@]}")
+    case " ${durum[*]} " in *" 124 "*|*" 137 "*) return 3 ;; esac
   done
   return 0
 }
@@ -1880,9 +1885,11 @@ parola_izli_dosyalar() {
 # Eski sürümlerin bıraktığı parola izlerini siler. Çıktı: silinen/düzeltilen dosyalar.
 # 2.8.5: bütün evleri ve takılı USB'leri dosya dosya taramak uzun sürüyor, saat eşitleme gibi küçük bir iş de bunu
 # bekliyordu. "parola_temizle panel": tarama bu tahtada bir kez sorunsuz bittiyse ($DURUM_DIZIN/parola-tarandi)
-# atlanır; kurulu araç, yedekler ve geçici dosyalar yine temizlenir. USB kurulumu, sıfırlama ve --temizle hep tarar.
+# atlanır; kurulu araç, yedekler ve geçici dosyalar yine temizlenir. Sıfırlama ve --temizle hep tarar.
+# 2.28.1: Tahta Ayar penceresindeki Kur ("parola_temizle kur") da bir kez tarar ve en çok 60 sn bekler. Her Kur'da bütün
+# evler sessizce tarandığı için pencere "Ayarlar uygulanıyor"da kalmış görünüyordu. Süre dolarsa tarandı sayılmaz.
 parola_temizle() {
-  local f n=0 kaldi=0 kurulu yedek
+  local f n=0 kaldi=0 kurulu yedek sure="" liste bitti=1
   kurulu="$KOK$KURULU_YOL"
   # Eski arayüz parolayı yeniden kaydedebilir: kurulu araç eskiyse bu sürümle değiştirilir
   if [ -f "$kurulu" ] && [ "$(readlink -f "$0")" != "$(readlink -f "$kurulu")" ]; then
@@ -1918,7 +1925,12 @@ parola_temizle() {
     [ "$(readlink -f "$f")" = "$(readlink -f "$0")" ] && continue  # şu an çalışan kopya
     rm -f "$f" && echo "[OK] Geçici dosya silindi: ${f#"$KOK"}"
   done
-  if [ "${1:-}" = "panel" ] && [ -f "$KOK$DURUM_DIZIN/parola-tarandi" ]; then return 0; fi
+  case "${1:-}" in panel|kur) [ -f "$KOK$DURUM_DIZIN/parola-tarandi" ] && return 0 ;; esac
+  if [ "${1:-}" = "kur" ]; then
+    sure="${TAHTA_TEST_IZ_SURE:-60}"
+    echo "[BİLGİ] Eski sürümlerden kalan parola izi aranıyor (bir kez, en çok $sure sn)..."
+  fi
+  liste="$(parola_izli_dosyalar "$sure")" || bitti=0
   # Kalan her dosyada parola satırı boşaltılır (USB'ye ya da eve kopyalanmış betikler)
   while IFS= read -r f; do
     [ -n "$f" ] || continue
@@ -1929,7 +1941,11 @@ parola_temizle() {
       kaldi=1
       echo "[UYARI] Düzeltilemedi: ${f#"$KOK"}"
     fi
-  done < <(parola_izli_dosyalar)
+  done <<< "$liste"
+  if [ "$bitti" -eq 0 ]; then
+    echo "[BİLGİ] Tarama süresi doldu, ayarlar etkilenmez ($n dosya düzeltildi). Tamamı için: sudo tahta-ayar --temizle"
+    return 0
+  fi
   # Hiç iz bulunmadıysa ikinci kez taranmaz
   if { [ "$n" -eq 0 ] && [ "$kaldi" -eq 0 ]; } || [ -z "$(parola_izli_dosyalar)" ]; then
     mkdir -p "$KOK$DURUM_DIZIN" 2>/dev/null && touch "$KOK$DURUM_DIZIN/parola-tarandi" 2>/dev/null
@@ -2091,9 +2107,10 @@ chrome_simgeleri() {
     if [ $((SECONDS - bas)) -ge "$azami" ]; then kalan=$((kalan + 1)); continue; fi
     yeni=$((yeni + 1))
     mkdir -p "$(dirname "$denenen")" && printf '%s\n' "$2|$url" >> "$denenen"
-    if timeout -k 2 15 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
+    # 2.28.1: süresi dolan Chrome zorla kapatılınca bash "Süreç durduruldu" yazıyordu; hata sanılmasın diye grubun çıktısı kapalı
+    if { timeout -k 2 15 runuser -u "$1" -- env HOME="$(getent passwd "$1" | cut -d: -f6)" "$bin" \
          --headless=new --no-first-run --disable-gpu --user-data-dir="$2" --profile-directory=Default \
-         --virtual-time-budget=8000 --screenshot="$gecici/s.png" "$url" >/dev/null 2>&1; then
+         --virtual-time-budget=8000 --screenshot="$gecici/s.png" "$url" >/dev/null 2>&1; } 2>/dev/null; then
       n=$((n + 1))
     fi
   done <<< "$YER_IMLERI"
@@ -6257,7 +6274,7 @@ else
 fi
 
 # ---------- Eski sürümlerden kalan parola izleri ----------
-if [ "$PANEL" -eq 1 ]; then parola_temizle panel; else parola_temizle; fi
+if [ "$PANEL" -eq 1 ]; then parola_temizle panel; else parola_temizle kur; fi
 
 # ---------- Bitti ----------
 echo

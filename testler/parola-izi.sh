@@ -71,5 +71,20 @@ dogrula "açık parola bulununca çıkış 2" '[ "$K" -eq 2 ] && grep -q "home/o
 dogrula "çıktıda parola yok" '! grep -qF -e "$PAROLA" -e "$B64" "$KOK/c5"'
 
 echo
+echo "== Tahta Ayar penceresindeki Kur: tarama bir kez ve süreli (2.28.1) =="
+K2="$KOK/k2"; mkdir -p "$K2/home/ogretmen" "$K2/media/usb" "$K2/yol"; eski_surum "$K2/home/ogretmen/eski.sh"
+printf '#!/bin/bash\necho x >> "%s/find.log"\n[ -e "%s/yavas" ] && [[ "$1" = */media ]] && exec sleep 30\nexec %s "$@"\n' "$K2" "$K2" "$(command -v find)" > "$K2/yol/find"; chmod 755 "$K2/yol/find"
+sed -n '/^PAROLA_IZ_DESEN=/,/^# Chrome.da yer imlerini do/p' "$BETIK" > "$K2/islev.sh"
+kur_tara() { : > "$K2/find.log"; ( PATH="$K2/yol:$PATH"; TAHTA_TEST_KOK="$K2"; TAHTA_TEST_IZ_SURE=2; DURUM_DIZIN=/var/lib/tahta-kurulum; KURULU_YOL=/usr/local/bin/tahta-ayar; . "$K2/islev.sh"; parola_temizle "$1" ) > "$K2/c" 2>&1; }
+touch "$K2/yavas"; BAS=$SECONDS; kur_tara kur
+dogrula "takılan klasörde süre dolunca iş biter" '[ $((SECONDS - BAS)) -le 6 ] && grep -q "Tarama süresi doldu" "$K2/c" && [ ! -e "$K2/var/lib/tahta-kurulum/parola-tarandi" ]'
+dogrula "süre dolmadan bulunan iz yine silinir" '! grep -qF "$B64" "$K2/home/ogretmen/eski.sh"'
+rm "$K2/yavas"; kur_tara kur
+dogrula "sorunsuz tarama işaretlenir" '[ -e "$K2/var/lib/tahta-kurulum/parola-tarandi" ]'
+kur_tara kur
+dogrula "sonraki Kur yeniden taramaz" '[ ! -s "$K2/find.log" ]'
+kur_tara ""
+dogrula "sıfırlama ve --temizle yine tarar" '[ -s "$K2/find.log" ]'
+
 echo "Sonuç: $GECTI geçti, $KALDI kaldı"
 [ "$KALDI" -eq 0 ]
