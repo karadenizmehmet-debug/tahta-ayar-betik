@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.27.0"
+SURUM="2.28.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -369,6 +369,11 @@ check:disabled { opacity: .5; }
 entry, textview.liste, combobox button { background: @yuz; color: @yazi; border: 1px solid @girdi; border-radius: 8px; box-shadow: none; font-size: 15px; }
 entry { min-height: 42px; padding: 0 12px; caret-color: @yazi; }
 entry:focus { border-color: @dugme; box-shadow: inset 0 0 0 1px @dugme; }
+entry.hatali { border-color: @kirmizi; background: @kirmizi_z; }
+.im-liste { padding: 4px 12px 12px 12px; }
+.im-bas { color: @soluk; font-size: 13px; font-weight: 500; padding: 10px 12px 2px 24px; }
+button.sil { background: transparent; border: none; box-shadow: none; border-radius: 8px; min-width: 42px; min-height: 42px; padding: 0; }
+button.sil:hover { background: @kirmizi_z; }
 entry selection, textview selection { background: @dugme; color: #ffffff; }
 combobox button { min-height: 42px; padding: 0 12px; }
 menu { background: @yuz; color: @yazi; }
@@ -431,6 +436,8 @@ SIMGELER = {
     "bilgi": '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
     "bilinmez": '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
     "masaustu": '<rect x="3" y="4" width="18" height="13" rx="1.5"/><path d="M9 21h6M12 17v4M7 8h2M7 12h2M12 8h2"/>',
+    "kapat": '<path d="M7 7l10 10M17 7L7 17"/>',
+    "arti": '<path d="M12 5v14M5 12h14"/>',
     "bekle": '<circle cx="12" cy="12" r="8"/>',
     "sifirla": '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
 }
@@ -735,15 +742,99 @@ class Pencere(Gtk.Window):
             c.set_active(sec)
 
     # ---------------- Listeler ----------------
-    def metin_kutusu(self, baslik, aciklama):
+    def metin_kutusu(self, baslik, aciklama, genislik=44):
         k = dikey(6)
         k.pack_start(yazi(baslik, "bolum-ad"), False, False, 0)
-        k.pack_start(yazi(aciklama, "ipucu", sar=True, genislik=44), False, False, 0)
+        k.pack_start(yazi(aciklama, "ipucu", sar=True, genislik=genislik), False, False, 0)
         kaydir = sinif(Gtk.ScrolledWindow(vexpand=True), "cerceve")
         tv = sinif(Gtk.TextView(left_margin=12, right_margin=12, top_margin=10, bottom_margin=10, pixels_below_lines=6), "metin")
         kaydir.add(tv)
         k.pack_start(kaydir, True, True, 0)
         return k, tv
+
+    # Yer imleri (2.28.0): her site bir satır, adı ve adresi ayrı kutuda; araya çizgi yazmak gerekmez.
+    def imler_kutusu(self):
+        k = dikey(6)
+        k.pack_start(yazi("Yer imleri", "bolum-ad"), False, False, 0)
+        k.pack_start(yazi("Chrome ve Firefox çubuğunda bu sırayla görünür.", "ipucu", sar=True, genislik=60), False, False, 0)
+        dis = dikey(0, "panel")
+        bas = sinif(Gtk.Box(spacing=8), "im-bas")
+        a = yazi("Site adı")
+        a.set_size_request(170, -1)
+        bas.pack_start(a, False, False, 0)
+        bas.pack_start(yazi("Adres"), True, True, 0)
+        dis.pack_start(bas, False, False, 0)
+        self.im_kaydir = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+        self.im_liste = dikey(8, "im-liste")
+        self.im_kaydir.add(self.im_liste)
+        dis.pack_start(self.im_kaydir, True, True, 0)
+        k.pack_start(dis, True, True, 0)
+        k.pack_start(dugme("Site ekle", lambda _: self.im_ekle(odak=True), simge="arti"), False, False, 0)
+        self.im_satirlari = []
+        return k
+
+    def im_ekle(self, ad="", url="", odak=False):
+        s = Gtk.Box(spacing=8)
+        e_ad = Gtk.Entry(text=ad, placeholder_text="EBA", max_length=60, width_chars=8)
+        e_ad.set_size_request(170, -1)
+        e_url = Gtk.Entry(text=url, placeholder_text="www.eba.gov.tr", max_length=500, width_chars=12, input_purpose=Gtk.InputPurpose.URL)
+        e_ad.get_accessible().set_name("Site adı")
+        e_url.get_accessible().set_name("Adres")
+        sil = sinif(Gtk.Button(tooltip_text="Bu siteyi sil"), "sil")
+        sil.add(Simge("kapat", "kirmizi", 18))
+        sil.get_accessible().set_name("Bu siteyi sil")
+        satir = (s, e_ad, e_url)
+        for e in (e_ad, e_url):
+            e.connect("changed", lambda w: w.get_style_context().remove_class("hatali"))
+        e_ad.connect("activate", lambda _: e_url.grab_focus())
+        e_url.connect("activate", lambda _: self.im_sonraki(satir))
+        sil.connect("clicked", lambda _: self.im_sil(satir))
+        s.pack_start(e_ad, False, False, 0)
+        s.pack_start(e_url, True, True, 0)
+        s.pack_start(sil, False, False, 0)
+        self.im_liste.pack_start(s, False, False, 0)
+        self.im_satirlari.append(satir)
+        s.show_all()
+        if odak:
+            e_ad.grab_focus()
+            GLib.timeout_add(60, self.im_sona_kay)
+
+    def im_sona_kay(self):
+        y = self.im_kaydir.get_vadjustment()
+        y.set_value(y.get_upper() - y.get_page_size())
+        return False
+
+    def im_sonraki(self, satir):
+        i = self.im_satirlari.index(satir) + 1
+        if i < len(self.im_satirlari):
+            self.im_satirlari[i][1].grab_focus()
+        else:
+            self.im_ekle(odak=True)
+
+    def im_sil(self, satir):
+        self.im_satirlari.remove(satir)
+        satir[0].destroy()
+        if not self.im_satirlari:
+            self.im_ekle()
+
+    def imleri_doldur(self, metin):
+        for satir in self.im_satirlari:
+            satir[0].destroy()
+        self.im_satirlari = []
+        for s in metin.strip().splitlines():
+            if s.strip():
+                ad, _, url = s.partition("|")
+                self.im_ekle(ad.strip(), url.strip())
+        if not self.im_satirlari:
+            self.im_ekle()
+
+    @staticmethod
+    def adres_duzelt(metin):
+        """'www.eba.gov.tr' -> 'https://www.eba.gov.tr'. Adrese benzemiyorsa boş döner."""
+        a = "".join(metin.split())
+        if a and not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*://", a):
+            a = "https://" + a
+        return a if re.match(r"https?://[^/?#|]*[^/?#|.:]\.?(:\d+)?([/?#][^|]*)?$", a, re.I) and ("." in a or "localhost" in a) else ""
 
     def listeler_sayfasi(self):
         alt = sinif(Gtk.Box(spacing=8), "alt-cubuk")
@@ -752,11 +843,12 @@ class Pencere(Gtk.Window):
         alt.pack_end(dugme("Kaydet", lambda _: self.listeleri_kaydet(goster=True), "ana"), False, False, 0)
         alt.pack_end(dugme("Varsayılana dön", self.listeleri_varsayilana), False, False, 0)
         dis, kutu = self.sayfa_yap("Listeler", "Değişiklik tahtaya Kurulum sayfasında Kur denince uygulanır.", alt, kaydir=False)
-        yan = Gtk.Box(spacing=18, homogeneous=True)
-        c1, self.imler_tv = self.metin_kutusu("Yer imleri", "Her satıra bir site: EBA | https://www.eba.gov.tr")
-        c2, self.brans_tv = self.metin_kutusu("Branş klasörleri", "Her satıra bir klasör adı.")
+        yan = Gtk.Box(spacing=18)
+        c1 = self.imler_kutusu()
+        c2, self.brans_tv = self.metin_kutusu("Branş klasörleri", "Her satıra bir klasör adı.", 26)
         yan.pack_start(c1, True, True, 0)
-        yan.pack_start(c2, True, True, 0)
+        c2.set_size_request(250, -1)
+        yan.pack_start(c2, False, False, 0)
         kutu.pack_start(yan, True, True, 0)
 
         # Listeler betiğin içinden gelir. Betiğe yazılamamışsa yerel yedek kullanılır.
@@ -766,14 +858,10 @@ class Pencere(Gtk.Window):
             imler = d.get("yer_imleri", imler)
             brans = d.get("branslar", brans)
             anasayfa = d.get("anasayfa", anasayfa)
-        self.imler_tv.get_buffer().set_text(self.imler_gorunum(imler))
+        self.imleri_doldur(imler)
         self.brans_tv.get_buffer().set_text(brans)
         self.anasayfa.set_text(anasayfa or FABRIKA_ANASAYFA)
         return dis
-
-    @staticmethod
-    def imler_gorunum(metin):
-        return "\n".join(" | ".join(p.strip() for p in s.split("|", 1)) for s in metin.strip().splitlines() if s.strip())
 
     @staticmethod
     def tv_metin(tv):
@@ -781,18 +869,23 @@ class Pencere(Gtk.Window):
         return b.get_text(b.get_start_iter(), b.get_end_iter(), False)
 
     def listeleri_al(self):
-        """Geçerli yer imlerini, branşları ve hatalı satırları döndürür."""
+        """Geçerli yer imlerini, branşları ve eksik satırları döndürür. Eksik kutu kırmızı olur."""
         imler, hatali = [], []
-        for s in self.tv_metin(self.imler_tv).splitlines():
-            s = s.strip()
-            if not s:
+        for _, e_ad, e_url in self.im_satirlari:
+            ad, ham = " ".join(e_ad.get_text().replace("|", "-").split()), e_url.get_text().strip()
+            if not ad and not ham:
                 continue
-            if "|" in s:
-                ad, url = (p.strip() for p in s.split("|", 1))
-                if ad and (url.startswith("http://") or url.startswith("https://")):
-                    imler.append(ad + "|" + url)
-                    continue
-            hatali.append(s)
+            url = self.adres_duzelt(ham)
+            if ad and url:
+                if url != ham:
+                    e_url.set_text(url)
+                imler.append(ad + "|" + url)
+                continue
+            if not ad:
+                sinif(e_ad, "hatali")
+            if not url:
+                sinif(e_url, "hatali")
+            hatali.append(ad or ham)
         branslar = []
         for s in self.tv_metin(self.brans_tv).splitlines():
             s = s.strip().replace("/", "-")
@@ -823,13 +916,13 @@ class Pencere(Gtk.Window):
         elif goster:
             m = "Kaydedildi: %d yer imi, %d branş." % (len(imler), len(branslar))
             if hatali:
-                m += " Atlanan satır: " + ", ".join(hatali[:3]) + ("…" if len(hatali) > 3 else "")
+                m += " Adı ya da adresi eksik, kaydedilmedi: " + ", ".join(hatali[:3]) + ("…" if len(hatali) > 3 else "")
             self.liste_durum.set_text(m)
         return imler, branslar, hatali
 
     def listeleri_varsayilana(self, _):
         if self.soru("Listeler varsayılana dönsün mü?", "Yer imleri, branşlar ve ana sayfa ilk haline döner.", "Varsayılana dön"):
-            self.imler_tv.get_buffer().set_text(self.imler_gorunum(FABRIKA_IMLER))
+            self.imleri_doldur(FABRIKA_IMLER)
             self.brans_tv.get_buffer().set_text(FABRIKA_BRANS)
             self.anasayfa.set_text(FABRIKA_ANASAYFA)
             self.listeleri_kaydet(goster=True)
@@ -1651,8 +1744,8 @@ class Pencere(Gtk.Window):
 
     def kur(self, _):
         imler, branslar, hatali = self.listeleri_kaydet()
-        if hatali and not self.soru("Hatalı yer imi satırları atlanacak",
-                                    "Şu satırlar 'Ad | https://...' biçiminde değil:\n\n" + "\n".join(hatali[:10]) +
+        if hatali and not self.soru("Eksik yer imleri var",
+                                    "Şunların adı ya da adresi eksik:\n\n" + "\n".join(hatali[:10]) +
                                     "\n\nBunlar olmadan devam edilsin mi?"):
             self.sayfa_ac("listeler")
             return

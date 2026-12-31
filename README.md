@@ -15,6 +15,10 @@ Pencere Kilit-Pano Kurulum ile aynı görünümde: solda menü (Kurulum, Listele
 
 Pencerede tahtanın **paneldeki adı** görünür. Kilitli tahtada `/etc/tahta-kilit/ayar.json`, kilitsizde `/var/lib/tahta-kurulum/panel-ad.json` okunur. Kilitsiz tahtaya adı panel (v2.30) ayrı imzalı belgeyle gönderir: `betikPaket/<okul>--<tahta>--ad`, gövde türü `betik-ad`. `--cek` imzayı, okulu, tahtayı ve zamanı denetler. Bilgisayar adı (hostname) ayrı bir ayardır, panel onu değiştirmez.
 
+## Yer imleri iki kutuda (2.28.0)
+
+Listeler sayfasında her site bir satırdır: adı ve adresi ayrı kutuda, araya `|` yazılmaz. Adres `https://` olmadan yazılabilir, kaydederken eklenir. Adı ya da adresi eksik kutu kırmızı olur ve o site kaydedilmez. Betikteki `YER_IMLERI` biçimi (`Ad|Adres`) değişmedi.
+
 ## Pardus / ETAP güncellemesi (2.3.0, panelden 2.4.0)
 
 "Pardus/ETAP güncellemelerini kur" adımı (`guncelle`) Pardus'un önerdiği gibi `apt full-upgrade` yapar: yeni paket isteyen güncellemeler (çekirdek, ETAP bileşenleri) de kurulur. Önce `apt-get -s full-upgrade` ile denenir. `lightdm`, `eta-*`, `pardus-*`, `xorg`, `python3`, `nodejs` gibi önemli bir paket kaldırılacaksa tam güncelleme yapılmaz, yalnız `upgrade` kurulur. Ayar dosyaları korunur (`--force-confold`). Yarım kalmış kurulum önce `dpkg --configure -a` ile bitirilir; Pardus Güncelleyici çalışıyorsa 5 dk beklenir. Flatpak uygulaması varsa onlar da güncellenir. Yeniden başlatma gerekirse yazılır.
