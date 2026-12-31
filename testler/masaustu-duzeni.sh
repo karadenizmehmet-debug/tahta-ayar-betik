@@ -58,6 +58,21 @@ dogrula "c yok, öğretmen dosyası duruyor" '[ ! -e "$D/c.desktop" ] && [ "$(ca
 cp $J /tmp/once.json
 for b in '{"v":1,"simgeler":[{"ad":"../x.desktop","yer":"1,1"}],"sabit":{},"gorunur":{}}' '{"v":1,"simgeler":[{"ad":"gizli.txt","yer":"1,1"}],"sabit":{},"gorunur":{}}' 'bozuk'; do echo "$b" > /tmp/b.json
   C="$(bash "$BETIK" --duzen-al=@/tmp/b.json)"; dogrula "bozuk düzen reddedilir, eskisi kalır (${b:0:40})" '[ "$(al "$C" sonuc)" = hata ] && cmp -s $J /tmp/once.json'; done
+echo "== 3a) Ev ve Çöp yerinde kalır (2.31.1) =="
+sistem() { python3 -c 'import re,sys; t=open(sys.argv[1]).read(); print(*[re.search(r"\["+k+r"\][^\[]*?position=(\S+)",t).group(1) for k in ("home","trash")])' $EV/.config/nemo/desktop-metadata; }
+sabitle() { python3 - "$J" "$@" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); y = lambda v: {"yer": v, "monitor": "0", "olcek": "1"}
+d["sabit"] = {"home": y(sys.argv[2]), "trash": y(sys.argv[3])}
+for i, x in enumerate(sys.argv[4:]):
+    d["simgeler"]["s%d.desktop" % i] = y(x)
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
+sabitle 63,17 63,117; oturum >/dev/null; nemo; dogrula "ızgara dışındaki yer değişmez" '[ "$(sistem)" = "63,17 63,117" ]'
+oturum >/dev/null; nemo; dogrula "sonraki açılışta da değişmez" '[ "$(sistem)" = "63,17 63,117" ]'
+sabitle 59,17 59,117 91,217 89,317 91,417; oturum >/dev/null; nemo; dogrula "yana kaymış alınan düzen yandaki sütuna oturur" '[ "$(sistem)" = "91,17 91,117" ]'
+cp /tmp/once.json $J
 echo "== 3b) Yeni kurulan tahta: ogretmen hiç oturum açmamış (2.14.0) =="
 bash "$BETIK" --duzen=sil >/dev/null; rm -rf $EV/.config/nemo $EV/.local/share/gvfs-metadata "$D"
 C="$(bash "$BETIK" --duzen-al=@/tmp/giden.json)"; dogrula "masaüstü klasörü yokken de kaydedilir" '[ "$(al "$C" sonuc)" = uyari ] && [ -s $J ]'

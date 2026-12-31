@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.31.0"
+SURUM="2.31.1"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -3679,6 +3679,18 @@ def simdiki(cubuk):
     return d
 
 
+def sutuna(yer, simgeler):
+    """Nemo'nun yana kaydırdığı sistem simgesini, 50 px'ten yakın ve en az iki simgeli sütuna oturtur (2.31.1). Satır değişmez."""
+    y = yer_coz(yer)
+    if not y:
+        return yer
+    xler = [b[0] for b in (yer_coz(s.get("yer")) for s in simgeler.values()) if b and abs(b[0] - y[0]) < 50]
+    # Simge genişliği farkı birkaç piksel oynatır: 5 px içi aynı sütun
+    yakin = lambda a: sum(abs(a - b) <= 5 for b in xler)
+    x = max(xler, key=lambda a: (yakin(a), xler.count(a)), default=None)
+    return "%d,%d" % (x, y[1]) if x is not None and yakin(x) >= 2 else yer
+
+
 def uygula(kaynak):
     with open(kaynak, encoding="utf-8") as f:
         d = json.load(f)
@@ -3725,9 +3737,14 @@ def uygula(kaynak):
     k.set_string("desktop-monitor-0", "nemo-icon-view-keep-aligned", d["hizali"])
     # Otomatik düzenleme açık kalırsa kayıtlı yerler yok sayılır
     k.set_string("desktop-monitor-0", "nemo-icon-view-auto-layout", "false")
-    k.set_string("desktop-monitor-0", "nemo-icon-view-layout-timestamp", simdi)
+    # Damga varken Nemo her açılışta Ev, Çöp gibi sistem simgelerini kendi ızgarasına çeker (is_transient); yokken yazılan yerde
+    # bırakır ve damgayı kendisi yeniden yazar (2.31.1)
+    try:
+        k.remove_key("desktop-monitor-0", "nemo-icon-view-layout-timestamp")
+    except GLib.Error:
+        pass
     for g, s in d["sabit"].items():
-        for a, v in ((YER, s["yer"]), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
+        for a, v in ((YER, sutuna(s["yer"], d["simgeler"])), (YER_ZAMAN, simdi), ("monitor", s["monitor"]), ("icon-scale", s["olcek"])):
             k.set_string(g, a, v)
     for g in k.get_groups()[0]:
         if g.endswith(".volume") and cakisir(yer_coz(kf(k, g, YER))):
