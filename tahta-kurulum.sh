@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pardus / ETAP akıllı tahta kurulum sonrası tek tık ayar betiği
 # © 2026-2027 Mehmet Karadeniz. Tüm hakları saklıdır.
-SURUM="2.29.0"
+SURUM="2.30.0"
 # Hedef: Pardus ETAP 23.x, LightDM giriş ekranı
 #
 # Kullanım:
@@ -2339,6 +2339,7 @@ for arg in "$@"; do
     --uygula) MOD="kur"; MOD_VERILDI=1; JSON=1; PANEL=1 ;;
     --cek) MOD="cek"; MOD_VERILDI=1 ;;
     --dinle) MOD="dinle"; MOD_VERILDI=1 ;;
+    --uzak-iste|--uzak-oturum|--uzak-hazirla) MOD="${arg#--}"; MOD_VERILDI=1 ;;
     --saglik-rapor) MOD="saglik-rapor"; MOD_VERILDI=1 ;;
     --sogutma-testi) MOD="sogutma-testi"; MOD_VERILDI=1 ;;
     --servis-esitle) MOD="servis-esitle"; MOD_VERILDI=1 ;;
@@ -2508,6 +2509,9 @@ ZIL_KOK_VARSAYILAN="https://ppng.io/"
 SISTEM_BEKLEYEN="$DURUM_DIZIN/uzak-sistem-bekleyen"
 # 2.11.0: tahtada bekleyen Kilit-Pano kurulum paketi (USB kurulumu ya da kilidin kaldir.sh --depola'sı koyar)
 KILIT_DEPO="/var/lib/tahta-kilit-depo"
+# 2.30.0: kilitsiz tahtada uzaktan ekran. Kod ve arka masaüstü programları burada; tahtanın kutu anahtarı yalnız root okur.
+UZAK_EKRAN="/var/lib/tahta-ayar-uzak"
+UZAK_KUTU="$AYAR_DIZIN/uzak-kutu.json"
 # 2.9.1: tahta uzaktan yönetime yeni katıldı (yeni kurulum ya da kilidin kaldırılması). İlk --cek bunu görünce tahtayı hemen
 # panel listesine yazar ve katılmadan önce gönderilmiş paketlerin sistem güncellemesini atlar.
 UZAK_YENI="$DURUM_DIZIN/uzak-yeni"
@@ -5080,6 +5084,216 @@ PY
 # Zil gelince /run işareti konur ve tahta-ayar-cek.service başlatılır. Zil yalnız tetikler: içerik
 # yine imzalı Firestore paketinden okunur, sahte zil en çok fazladan bir okuma yaptırır.
 # Bekleyen tek bir HTTPS isteğidir; işlemci ve kota yükü yoktur. Ağ yoksa artan aralıkla yeniden dener.
+# ---------- Uzaktan ekran, kilitsiz tahtada (2.30.0) ----------
+# Panel iki imzalı istek yollar: ilki tahtayı hazırlar ve kutu anahtarını alır, ikincisi oturum anahtarını bu kutuya kapatıp gönderir.
+# Dinleyici isteği ayrı birimde işler (kendi 64 MB sınırına girmesin). Electron tahtada bekleyen kilit paketindendir; uzaktan ekran
+# kodu o paketten, eskiyse siteden iner (sürüm ve özet imzalı istektedir). Üstteki başka kilit uygulamasına dokunulmaz.
+if [ "$MOD" = "uzak-iste" ]; then
+  if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: uzaktan ekran kilit uygulamasındadır."; exit 0; fi
+  [ -f "$KOK$UZAK_AYAR" ] || exit 0
+  U_AYAR="$KOK$UZAK_AYAR" U_DIZIN="$KOK$UZAK_EKRAN" U_DEPO="$KOK$KILIT_DEPO" U_KUTU="$KOK$UZAK_KUTU" U_RUN="$KOK/run/tahta-ayar" U_KOK="$KOK" U_KURULU="$KURULU_YOL" U_BEN="$0" \
+  U_GORULEN="$KOK$DURUM_DIZIN/uzak-gorulen.json" U_KAYIT="$KOK$KAYIT_DOSYA" U_ZIL="${TAHTA_TEST_ZIL:-$ZIL_KOK_VARSAYILAN}" U_ZARF="$(head -c 8192)" python3 - <<'PY'
+import base64, json, os, re, subprocess, sys, tempfile, time
+e = os.environ
+KOK, D = e["U_KOK"], e["U_DIZIN"]
+SURUM = re.compile(r"\d+\.\d+\.\d+")
+def oku(y):
+    try:
+        with open(y, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+def yaz(y, m, izin=0o600):
+    os.makedirs(os.path.dirname(y), exist_ok=True)
+    with open(os.open(y + ".yeni", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, izin), "w", encoding="utf-8") as f:
+        f.write(m)
+    os.replace(y + ".yeni", y)
+def surum_t(s):
+    return tuple(int(x) for x in s.split("."))
+def kanonik(v):
+    if isinstance(v, list):
+        return "[" + ",".join(kanonik(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ",".join(json.dumps(k, ensure_ascii=False) + ":" + kanonik(v[k]) for k in sorted(v)) + "}"
+    return json.dumps(v, ensure_ascii=False)
+def imza_dogru(govde, imza_b64, acik_b64):
+    acik, imza = base64.b64decode(acik_b64), base64.b64decode(imza_b64)
+    if len(acik) != 32 or len(imza) != 64:
+        return False
+    with tempfile.TemporaryDirectory() as d:
+        pem, m, s = (os.path.join(d, x) for x in "ams")
+        with open(pem, "w") as f:
+            f.write("-----BEGIN PUBLIC KEY-----\n" + base64.b64encode(bytes.fromhex("302a300506032b6570032100") + acik).decode() + "\n-----END PUBLIC KEY-----\n")
+        with open(m, "wb") as f:
+            f.write(kanonik(govde).encode("utf-8"))
+        with open(s, "wb") as f:
+            f.write(imza)
+        return subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", pem, "-rawin", "-in", m, "-sigfile", s], capture_output=True).returncode == 0
+def red(s):
+    print("[UYARI] Uzaktan ekran isteği reddedildi: " + s)
+    sys.exit(1)
+try:
+    ayar = json.loads(oku(e["U_AYAR"]))
+    zarf = json.loads(e["U_ZARF"])
+    g = zarf["govde"]
+    if not isinstance(g, dict) or not imza_dogru(g, zarf["imza"], ayar["anahtar"]):
+        red("imza tutmadı")
+    if g.get("t") != "betik-uzak" or g.get("okul") != ayar.get("okul") or g.get("tahta") != ayar.get("tahta"):
+        red("bu tahta için değil")
+    kip, p, kutu, yanit, zaman = g["kip"], g["paket"], g.get("kutu"), g["yanit"], g["zaman"]
+    if kip not in ("ekran", "arka") or not isinstance(yanit, str) or not re.fullmatch(r"[0-9a-f]{32}", yanit) or type(zaman) is not int \
+            or not (kutu is None or isinstance(kutu, dict)) or not SURUM.fullmatch(p["enAz"]) or not SURUM.fullmatch(p["surum"]) \
+            or not re.fullmatch(r"[0-9a-f]{64}", p["sha256"]) or type(p["boyut"]) is not int or not 0 < p["boyut"] < 20000000 \
+            or not re.fullmatch(r"https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+" if not KOK else r"\S+", p["adres"]):
+        red("bozuk istek")
+except (ValueError, KeyError, TypeError, AttributeError):
+    red("bozuk istek")
+ZIL = ayar["zil"] if isinstance(ayar.get("zil"), str) and re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?/", ayar["zil"]) else e["U_ZIL"]
+def yanitla(d):
+    subprocess.run(["curl", "-sS", "-f", "--max-time", "10", "--data-binary", json.dumps(d), ZIL + "tahta-ayar-yanit/" + yanit], capture_output=True)
+    print("[BİLGİ] Uzaktan ekran (%s): %s." % (kip, d["uzak"]))
+    sys.exit(0)
+# Tekrar oynatma: aynı istek bir kez, tahtanın saatine göre en çok 10 dakikalık
+try:
+    gorulen = [x for x in json.loads(oku(e["U_GORULEN"]) or "[]") if isinstance(x, list) and len(x) == 2]
+except ValueError:
+    gorulen = []
+if any(x[0] == yanit for x in gorulen):
+    red("eski istek")
+if abs(time.time() * 1000 - zaman) > 600000:
+    yanitla({"uzak": "saat"})
+yaz(e["U_GORULEN"], json.dumps((gorulen + [[yanit, zaman]])[-200:]))
+
+electron = e["U_DEPO"] + "/electron/electron"
+if not os.path.isfile(electron):
+    yanitla({"uzak": "depo-yok"})
+def uygun(k):
+    try:
+        v = json.loads(oku(k + "/package.json"))["version"]
+        return bool(SURUM.fullmatch(v)) and surum_t(v) >= surum_t(p["enAz"]) and os.path.isfile(k + "/uzak/betikli.mjs")
+    except (ValueError, KeyError, TypeError):
+        return False
+kod = next((k for k in (D + "/kod", e["U_DEPO"] + "/kaynak") if uygun(k)), None)
+arka = D + "/arka"
+if not kod or (kip == "arka" and not os.path.exists(arka + "/tamam")):
+    h = oku(D + "/hata") or ("arka-" + oku(arka + ".hata") if os.path.exists(arka + ".hata") else "")
+    if h:   # hata bir kez bildirilir, sonraki istek baştan dener
+        for y in (D + "/hata", arka + ".hata"):
+            if os.path.exists(y):
+                os.remove(y)
+        yanitla({"uzak": h if re.fullmatch(r"[a-z-]{3,20}", h) else "hata"})
+    os.makedirs(D, exist_ok=True)
+    os.chmod(D, 0o755)
+    if KOK:
+        yaz(D + "/istek.json", json.dumps({**p, "kip": kip, "indir": not kod}))
+        subprocess.run(["bash", e["U_BEN"], "--uzak-hazirla"], capture_output=True)
+    elif subprocess.run(["systemctl", "is-active", "--quiet", "tahta-ayar-uzak-hazirla.service"]).returncode:
+        yaz(D + "/istek.json", json.dumps({**p, "kip": kip, "indir": not kod}))
+        subprocess.run(["systemd-run", "--quiet", "--collect", "--unit=tahta-ayar-uzak-hazirla", "--property=Nice=10", "--property=RuntimeMaxSec=600", "/bin/bash", e["U_KURULU"], "--uzak-hazirla"], capture_output=True)
+    yanitla({"uzak": "hazirlaniyor"})
+
+def node(*k, girdi=""):
+    r = subprocess.run([electron, kod + "/uzak/betikli.mjs", *k], input=girdi, capture_output=True, text=True, timeout=30, env={"ELECTRON_RUN_AS_NODE": "1", "PATH": "/usr/bin:/bin"})
+    return r.stdout.strip() if r.returncode == 0 else ""
+os.makedirs(os.path.dirname(e["U_KUTU"]), exist_ok=True)
+if kutu is None:
+    acik = node("acik", e["U_KUTU"])
+    yanitla({"uzak": "hazir", "acik": acik} if re.fullmatch(r"[A-Za-z0-9+/]{43}=", acik) else {"uzak": "hata"})
+basla = node("coz", e["U_KUTU"], electron, *([arka + "/kok"] if kip == "arka" else []), girdi=json.dumps({"kip": kip, "kutu": kutu}))
+if not basla:
+    yanitla({"uzak": "anahtar"})   # tahtanın anahtarı değişmiş ya da kutu bozuk
+
+# Açık oturumun sahibi ve ortamı. Birden çok oturum varsa ekranda olan (loginctl) öncedir.
+ORTAM = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS", "XDG_CONFIG_DIRS", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION", "LANG", "LC_ALL", "PATH")
+def oturum():
+    import pwd
+    onde = ""
+    try:
+        s = subprocess.run(["loginctl", "show-seat", "seat0", "-p", "ActiveSession", "--value"], capture_output=True, text=True, timeout=5).stdout.strip()
+        onde = subprocess.run(["loginctl", "show-session", s, "-p", "Name", "--value"], capture_output=True, text=True, timeout=5).stdout.strip() if s else ""
+    except (OSError, subprocess.SubprocessError):
+        pass
+    l = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            uid = os.stat("/proc/" + pid).st_uid
+            if uid < 1000 or uid == 65534:
+                continue
+            ort = dict(x.split("=", 1) for x in open("/proc/%s/environ" % pid, "rb").read().decode("utf-8", "replace").split("\0") if "=" in x)
+            kul = pwd.getpwuid(uid)
+        except (OSError, ValueError, KeyError):
+            continue
+        # Uzaktan ekranın kendi arka masaüstü oturum sayılmaz
+        if re.fullmatch(r":\d+(\.\d+)?", ort.get("DISPLAY", "")) and "KILITPANO_UZAK" not in ort:
+            l.append((kul.pw_name != onde, "DBUS_SESSION_BUS_ADDRESS" not in ort, int(pid), kul, ort))
+    if not l:
+        return None
+    kul, ort = min(l, key=lambda x: x[:3])[3:]
+    r = {a: ort[a] for a in ORTAM if ort.get(a) and "\n" not in ort[a]}
+    r.setdefault("XAUTHORITY", os.path.join(kul.pw_dir, ".Xauthority")); r.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return {"kullanici": kul.pw_name, "ortam": {**r, "HOME": kul.pw_dir, "USER": kul.pw_name, "LOGNAME": kul.pw_name, "SHELL": kul.pw_shell or "/bin/bash"}}
+o = oturum()
+if not o:
+    yanitla({"uzak": "oturum-yok"})
+yaz(e["U_RUN"] + "/uzak-oturum.json", json.dumps({**o, "betik": kod + "/uzak/uzak.py", "basla": basla}))
+if KOK:
+    yanitla({"uzak": "tamam"})
+try:   # Electron'un kum havuzu (kilit kurulumundaki ayar)
+    os.chown(e["U_DEPO"] + "/electron/chrome-sandbox", 0, 0); os.chmod(e["U_DEPO"] + "/electron/chrome-sandbox", 0o4755)
+except OSError:
+    pass
+subprocess.run(["systemctl", "stop", "tahta-ayar-uzak.service"], capture_output=True)   # aynı anda tek oturum: yenisi eskisini kapatır
+r = subprocess.run(["systemd-run", "--quiet", "--collect", "--unit=tahta-ayar-uzak", "--property=KillMode=mixed", "--property=TimeoutStopSec=8", "--property=RuntimeMaxSec=3700",
+                    "/bin/bash", e["U_KURULU"], "--uzak-oturum"], capture_output=True)
+if r.returncode == 0:
+    try:
+        with open(e["U_KAYIT"], "a", encoding="utf-8") as f:
+            f.write(time.strftime("%d.%m.%Y %H:%M:%S ") + "[BİLGİ] Panelden uzaktan ekran: " + ("arka masaüstü" if kip == "arka" else "gerçek ekran") + "\n")
+    except OSError:
+        pass
+yanitla({"uzak": "tamam" if r.returncode == 0 else "hata"})
+PY
+  exit $?
+fi
+# Oturumu yürüten birim: uzak.py'yi oturumun kullanıcısıyla çalıştırır, anahtarı yalnız stdin'den verir. Durdurulunca uzak.py temizlenip çıkar.
+if [ "$MOD" = "uzak-oturum" ]; then
+  exec python3 - "$KOK/run/tahta-ayar/uzak-oturum.json" <<'PY'
+import json, os, signal, subprocess, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    o = json.load(f)
+os.remove(sys.argv[1])
+p = subprocess.Popen(["runuser", "-u", o["kullanici"], "--", "/usr/bin/env", "-i", *(a + "=" + d for a, d in o["ortam"].items()), "/usr/bin/python3", o["betik"]],
+                     stdin=subprocess.PIPE, text=True, cwd="/", start_new_session=True)
+def dur(*_):
+    try:
+        p.stdin.write('{"t":"kapan","neden":"yeni"}\n')
+        p.stdin.close()
+    except (OSError, ValueError):
+        pass
+signal.signal(signal.SIGTERM, dur)
+p.stdin.write(o["basla"] + "\n")
+p.stdin.flush()
+sys.exit(p.wait())
+PY
+fi
+if [ "$MOD" = "uzak-hazirla" ]; then
+  H="$KOK$UZAK_EKRAN"; IFS=$'\t' read -r h_indir h_kip h_adres h_sha h_boyut < <(python3 -c 'import json,sys
+p=json.load(open(sys.argv[1])); print("\t".join(str(p[k]) for k in ("indir","kip","adres","sha256","boyut")))' "$H/istek.json" 2>/dev/null)
+  rm -f "$H/hata"
+  if [ "$h_indir" = "True" ]; then
+    rm -rf "$H/kod.yeni" "$H/paket"; mkdir -p "$H/kod.yeni"
+    curl -fsSL --max-time 180 --max-filesize "$h_boyut" -o "$H/paket" "$h_adres" || { rm -rf "$H/paket" "$H/kod.yeni"; echo internet > "$H/hata"; exit 1; }
+    [ "$(sha256sum "$H/paket" | cut -d' ' -f1)" = "$h_sha" ] && tar -xzf "$H/paket" --no-same-owner -C "$H/kod.yeni" \
+      || { rm -rf "$H/paket" "$H/kod.yeni"; echo paket > "$H/hata"; exit 1; }
+    chmod -R go-w,a+rX "$H/kod.yeni"; rm -rf "$H/kod" "$H/paket"; mv "$H/kod.yeni" "$H/kod"
+  fi
+  if [ "$h_kip" = "arka" ]; then
+    A="$H/kod"; [ -f "$A/uzak/betikli.mjs" ] || A="$KOK$KILIT_DEPO/kaynak"
+    bash "$A/uzak/arka-hazirla.sh" "$H/arka"
+  fi
+  exit 0
+fi
+
 if [ "$MOD" = "dinle" ]; then
   if yonetilen_mi; then echo "[BİLGİ] Kilit kurulu: zil dinlenmez."; exit 0; fi
   [ -f "$KOK$UZAK_AYAR" ] || { echo "[BİLGİ] Uzaktan yönetim kurulu değil."; exit 0; }
@@ -5114,6 +5328,9 @@ PY
         "wol "*) uzak_wol "${cevap#wol }" ;;
         "guc "*) uzak_wol "${cevap#guc }" ;;
         "mesaj "*) uzak_wol "${cevap#mesaj }" ;;
+        "uzak "*)
+          if [ -n "$KOK" ]; then printf '%s' "${cevap#uzak }" | bash "$0" --uzak-iste
+          else printf '%s' "${cevap#uzak }" | systemd-run --quiet --collect --pipe /bin/bash "$KURULU_YOL" --uzak-iste & fi ;;
         "istek "*)
           # Uzun ölçümler arkada yürür: o sırada gelen zil ve yoklama kaçmasın (2.24.1)
           case "$KOK$cevap" in "istek "*'"is":"saglik"'*|"istek "*'"is":"sogutma"'*) uzak_wol "${cevap#istek }" & ;; *) uzak_wol "${cevap#istek }" ;; esac ;;
@@ -5746,6 +5963,8 @@ if [ "$MOD" = "sifirla" ] || [ "$MOD" = "fabrika" ]; then
     systemctl disable tahta-ayar-cek.service >/dev/null 2>&1
     systemctl disable --now tahta-ayar-saglik.service >/dev/null 2>&1
     klasor_simge_kaldir
+    systemctl stop tahta-ayar-uzak.service tahta-ayar-uzak-hazirla.service >/dev/null 2>&1
+    rm -rf "$UZAK_EKRAN"; rm -f "$UZAK_KUTU" "$DURUM_DIZIN/uzak-gorulen.json"
     rm -f "$SAGLIK_SERVIS" "$SAGLIK_ARAC" "$TAKILDI_ARAC" "$TAKILDI_UYGULAMA"
     for d in "$(getent passwd "$KULLANICI" | cut -d: -f6)"; do [ -n "$d" ] && rm -f "$d/Masaüstü/tahta-takildi.desktop" "$d/Desktop/tahta-takildi.desktop"; done
     rm -rf "$SAGLIK_KAYIT"; rmdir "$(dirname "$SAGLIK_ARAC")" 2>/dev/null

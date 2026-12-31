@@ -15,6 +15,13 @@ Pencere Kilit-Pano Kurulum ile aynı görünümde: solda menü (Kurulum, Listele
 
 Pencerede tahtanın **paneldeki adı** görünür. Kilitli tahtada `/etc/tahta-kilit/ayar.json`, kilitsizde `/var/lib/tahta-kurulum/panel-ad.json` okunur. Kilitsiz tahtaya adı panel (v2.30) ayrı imzalı belgeyle gönderir: `betikPaket/<okul>--<tahta>--ad`, gövde türü `betik-ad`. `--cek` imzayı, okulu, tahtayı ve zamanı denetler. Bilgisayar adı (hostname) ayrı bir ayardır, panel onu değiştirmez.
 
+## Kilitsiz tahtada uzaktan ekran (2.30.0)
+
+- Panelden "Yardım et" (gerçek ekran) ve "Arkada bağlan" (ayrı, görünmeyen masaüstü). Dinleyici imzalı `uzak` zilini `--uzak-iste` ile ayrı birimde işler, oturum `tahta-ayar-uzak.service` biriminde açık oturumun kullanıcısıyla çalışır.
+- Electron tahtada bekleyen kilit paketinden (`/var/lib/tahta-kilit-depo`) gelir; paket yoksa bir kez USB kurulumu gerekir. Kod o pakette eskiyse siteden iner (`/var/lib/tahta-ayar-uzak/kod`), sürümü ve özeti imzalı istektedir. Arka masaüstü programları ilk kullanımda iner, sisteme kurulmaz.
+- Tahtanın kutu anahtarı `/etc/tahta-ayar/uzak-kutu.json` (yalnız root). Oturum anahtarı bu kutuya kapatılarak gelir.
+- Başka kilit uygulamasına dokunulmaz. Test: `sudo bash testler/uzak-ekran.sh <tahta-kilit paketi>`.
+
 ## Klasör simgeleri ve kurulumda düzen seçimi (2.29.0)
 
 - Masaüstündeki "Gelen" ve "Öğretmen Dosyaları" klasörleri kendi simgeleriyle görünür. Simge masaüstü bilgisine yazılır, klasörün içi değişmez; öğretmenin seçtiği başka simgeye dokunulmaz. Test: `testler/klasor-simgesi.sh`.
